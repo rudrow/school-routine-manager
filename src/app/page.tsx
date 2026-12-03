@@ -1,0 +1,764 @@
+"use client";
+import { useEffect, useMemo, useState } from "react";
+import { DAYS, PERIODS } from "../lib/seed";
+import {
+  seedState,
+  State, Entry, MappingRow, RuleMode, clashGroups, colorFor, displayClass, entriesForVersion,
+  entryAt, freeTeachers, busyTeachers, gradeOf, health, isBvEvPair, isMerged, isOverlapAllowed,
+  maxWeeklyFor, roomClashes, sameDayRepeats, subjectTotal, swapSuggestions, weeklySubjectCounts,
+} from "../lib/logic";
+import { supabaseConfigured, loadFromSupabase } from "../lib/supabase";
+
+const LS_KEY = "srm-state-v1";
+const TODAY = ["Sun", "Mon", "Tue", "Wed", "Thu"].indexOf(new Date().toLocaleDateString("en-GB", { weekday: "short" }));
+const todayIdx = TODAY >= 0 && TODAY <= 4 ? TODAY : 3; // default Thu (school day in the reference)
+
+type View = "class" | "teacher" | "subject" | "room" | "whole" | "proxy" | "form" | "principal" | "coordinator" | "create" | "reports" | "manage";
+
+function loadState(): State {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (raw) { const s = JSON.parse(raw); if (s && s.entries && s.classes) return s; }
+  } catch {}
+  return seedState();
+}
+
+export default function Home() {
+  const [state, setState] = useState<State>(() => seedState());
+  const [hydrated, setHydrated] = useState(false);
+  const [view, setView] = useState<View>("class");
+  const [selClass, setSelClass] = useState(1);
+  const [selTeacher, setSelTeacher] = useState("Setara");
+  const [selSubject, setSelSubject] = useState("Bangla");
+  const [selRoom, setSelRoom] = useState("");
+  const [sbStatus, setSbStatus] = useState(supabaseConfigured ? "Supabase: connecting…" : "Demo mode — Supabase not set up yet");
+  const [dragEntry, setDragEntry] = useState<Entry | null>(null);
+  const [dragMsg, setDragMsg] = useState("");
+
+  useEffect(() => {
+    setState(loadState());
+    setHydrated(true);
+    if (supabaseConfigured) {
+      loadFromSupabase().then(r => {
+        if (r && r.entries && r.entries.length) {
+          const dayIdx = (d: string) => ["Sun", "Mon", "Tue", "Wed", "Thu"].indexOf(d);
+          setState(prev => {
+            const s = structuredClone(prev);
+            if (r.classes?.length) s.classes = r.classes.map((c: { id: number; name: string; form_teacher?: string }) => ({ id: c.id, name: c.name, formTeacher: c.form_teacher || "" }));
+            if (r.teachers?.length) s.teachers = r.teachers.map((t: { name: string }) => t.name);
+            if (r.versions?.length) { s.versions = r.versions.map((v: { id: number; year: number; label: string; is_active?: boolean }) => ({ id: v.id, year: v.year, label: v.label, isActive: !!v.is_active })); s.activeVersionId = s.versions.find(v => v.isActive)?.id || s.versions[0].id; }
+            s.entries = r.entries.map((e: { id?: number; version_id: number; class_id: number; day: string; period: number; subject: string; teacher_name?: string; room?: string }, i: number) => ({ id: e.id || i + 1, versionId: e.version_id, classId: e.class_id, day: dayIdx(e.day), period: e.period, subject: e.subject, teacher: e.teacher_name || "", room: e.room || "" }));
+            if (r.mapping?.length) s.mapping = r.mapping.map((m: { class_id: number; subject: string; teacher?: string; periods_per_week?: number; max_weekly?: number }) => ({ classId: m.class_id, subject: m.subject, teacher: m.teacher || "", periodsPerWeek: m.periods_per_week || 0, maxWeekly: m.max_weekly || 0 }));
+            return s;
+          });
+          setSbStatus("Supabase: connected — data loaded from Supabase");
+        } else setSbStatus("Supabase: configured, using local data (check tables)");
+      });
+    }
+  }, []);
+  useEffect(() => {
+    if (hydrated) { try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch {} }
+  }, [state, hydrated]);
+
+  const active = state.versions.find(v => v.id === state.activeVersionId) || state.versions[0];
+  const h = useMemo(() => health(state), [state]);
+  const entries = useMemo(() => entriesForVersion(state), [state]);
+  const update = (fn: (s: State) => State) => setState(prev => fn(structuredClone(prev)));
+
+  const setEntry = (classId: number, day: number, period: number, subject: string, teacher: string, room: string) => {
+    update(s => {
+      const ex = s.entries.find(e => e.versionId === s.activeVersionId && e.classId === classId && e.day === day && e.period === period);
+      if (ex) { if (!subject && !teacher) s.entries = s.entries.filter(e => e.id !== ex.id); else { ex.subject = subject; ex.teacher = teacher; ex.room = room; } }
+      else if (subject || teacher) s.entries.push({ id: Math.max(0, ...s.entries.map(e => e.id)) + 1, versionId: s.activeVersionId, classId, day, period, subject, teacher, room });
+      return s;
+    });
+  };
+
+  // ---------- shared grid ----------
+  function Grid({ rows, editable, onCell }: { rows: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }[][]; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void }) {
+    return (
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[760px] border-separate" style={{ borderSpacing: 6 }}>
+          <thead><tr>
+            <th className="text-left text-xs text-slate-500 w-14">Day</th>
+            {PERIODS.slice(0, 3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
+            <th className="text-left text-xs text-slate-400 w-10">Tiffin<br /><span className="font-normal">10:45-11:00</span></th>
+            {PERIODS.slice(3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
+          </tr></thead>
+          <tbody>{rows.map((row, di) => (
+            <tr key={di}>
+              <td className={`rounded-lg px-2 py-3 text-sm font-semibold ${di === todayIdx ? "bg-green-800 text-white" : ""}`}>{DAYS[di]} {di === todayIdx ? <span className="block text-[10px] font-normal">Today</span> : ""}</td>
+              {row.slice(0, 3).map(c => <Cell key={c.period} c={c} editable={editable} onCell={onCell} />)}
+              <td className="rounded-lg text-center text-[10px] text-slate-500" style={{ background: "repeating-linear-gradient(45deg,#eef2ee,#eef2ee 6px,#e2e8e2 6px,#e2e8e2 12px)", writingMode: "vertical-rl" }}>TIFFIN 10:45-11:00</td>
+              {row.slice(3).map(c => <Cell key={c.period} c={c} editable={editable} onCell={onCell} />)}
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    );
+  }
+  function Cell({ c, editable, onCell }: { c: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void }) {
+    const e = c.entry;
+    if (!e || !e.subject) {
+      return <td><button disabled={!editable} onClick={() => onCell?.(c.day, c.period, e)} className="w-full h-[62px] rounded-xl border border-dashed border-slate-300 text-slate-400 text-xs">{editable ? "+ Add" : "—"}</button></td>;
+    }
+    const col = colorFor(e.subject);
+    const clash = c.clash; const merged = c.merged;
+    return (
+      <td>
+        <div draggable={!!editable} onDragStart={() => editable && setDragEntry(e)} onDragEnd={() => setDragEntry(null)}
+          onDragOver={ev => { if (editable) ev.preventDefault(); }}
+          onDrop={() => { if (editable && dragEntry && dragEntry.id !== e.id) moveEntry(dragEntry, c.day, c.period); }}
+          onClick={() => editable && onCell?.(c.day, c.period, e)}
+          className={`rounded-xl px-3 py-2 h-[62px] text-left cursor-pointer ${clash ? "ring-2 ring-red-500 bg-red-50" : ""}`}
+          style={{ background: clash ? "#fef2f2" : col.bg, borderLeft: `4px solid ${clash ? "#dc2626" : col.bar}` }}>
+          <div className="font-semibold text-sm" style={{ color: col.text }}>{c.label || e.subject}</div>
+          <div className="text-xs text-slate-600">{c.sub ?? e.teacher}{e.room ? ` · ${e.room}` : ""}</div>
+          {merged && <div className="text-[11px] font-semibold text-green-700">Merged BV+EV</div>}
+          {clash && <div className="text-[11px] font-semibold text-red-600 underline">Clash · resolve</div>}
+        </div>
+      </td>
+    );
+  }
+  function moveEntry(e: Entry, day: number, period: number) {
+    const target = entryAt(state, e.classId, day, period);
+    const teacherBusy = entries.some(o => o.teacher === e.teacher && o.day === day && o.period === period && o.classId !== e.classId);
+    const off = state.unavailable.some(u => u.teacher === e.teacher && u.day === day && u.period === period);
+    if (target) { setDragMsg(`Cannot drop here — ${displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} already has a period there. Try a swap: ${swapSuggestions(state, e).map(s => s.label).join(", ") || "no free slot"}.`); return; }
+    if (teacherBusy && !isOverlapAllowed(state, e)) { setDragMsg(`${e.teacher} is already teaching in ${DAYS[day]} P${period}. Swap suggestions: ${swapSuggestions(state, e).map(s => s.label).join(", ") || "none"}.`); return; }
+    if (off) { setDragMsg(`${e.teacher} is off in ${DAYS[day]} P${period} (time-off rule).`); return; }
+    setDragMsg(`Moved ${e.subject} to ${DAYS[day]} P${period}.`);
+    update(s => { const x = s.entries.find(en => en.id === e.id); if (x) { x.day = day; x.period = period; } return s; });
+  }
+  function classRows(classId: number) {
+    return DAYS.map((_, di) => PERIODS.map(p => {
+      const e = entryAt(state, classId, di, p.n);
+      const clash = !!e && clashGroups(state).some(g => !g.merged && g.entries.some(x => x.id === e.id));
+      return { day: di, period: p.n, entry: e, clash, merged: !!e && isMerged(state, e) };
+    }));
+  }
+  const cls = state.classes.find(c => c.id === selClass) || state.classes[0];
+  const clsEntries = entries.filter(e => e.classId === cls.id);
+  const clsCounts = weeklySubjectCounts(state, cls.id);
+  const freeSlots = 35 - clsEntries.length;
+
+  // ---------- printing: old top-bar button prints the current view;
+  // new per-view "Print routine" buttons print just that routine ----------
+  const [printTitle, setPrintTitle] = useState("");
+  const [printScope, setPrintScope] = useState<"class" | "teacher" | "all">("all");
+  function printRoutine(title: string, scope: "class" | "teacher" | "all") {
+    setPrintTitle(title);
+    setPrintScope(scope);
+    // let React re-render the print header before opening the dialog
+    setTimeout(() => window.print(), 80);
+  }
+  function currentPrint(): { title: string; scope: "class" | "teacher" | "all" } {
+    if (view === "class") return { title: `Class ${displayClass(cls.name)} routine — ${active?.year} · ${active?.label}`, scope: "class" };
+    if (view === "teacher") return { title: `Teacher routine — ${selTeacher} — ${active?.year} · ${active?.label}`, scope: "teacher" };
+    if (view === "whole") return { title: `Whole school routine — ${active?.year} · ${active?.label}`, scope: "all" };
+    return { title: `Routine Manager — ${active?.year} · ${active?.label}`, scope: "all" };
+  }
+
+  // ---------- period editor (manual creation) ----------
+  const [editing, setEditing] = useState<{ classId: number; day: number; period: number } | null>(null);
+  const [edSubject, setEdSubject] = useState(""); const [edTeacher, setEdTeacher] = useState(""); const [edRoom, setEdRoom] = useState("");
+  function openEditor(classId: number, day: number, period: number) {
+    const e = entryAt(state, classId, day, period);
+    setEditing({ classId, day, period });
+    setEdSubject(e?.subject || ""); setEdTeacher(e?.teacher || ""); setEdRoom(e?.room || "");
+  }
+  const edEntry = editing ? entryAt(state, editing.classId, editing.day, editing.period) : undefined;
+  const edMapping = editing ? state.mapping.filter(m => m.classId === editing.classId) : [];
+  const edSubjects = edMapping.length ? edMapping.map(m => m.subject) : [...new Set(entries.filter(e => e.classId === editing?.classId).map(e => e.subject))];
+  const edMappedTeacher = edMapping.find(m => m.subject === edSubject)?.teacher || "";
+  const edAvailable = editing ? freeTeachers(state, editing.day, editing.period).filter(t => t !== edTeacher) : [];
+  const edBusy = editing ? busyTeachers(state, editing.day, editing.period).find(b => b.teacher === edTeacher) : undefined;
+  const edRepeat = editing && edSubject ? sameDayRepeats(state).find(r => r.classId === editing.classId && r.day === editing.day && r.subject === edSubject) : undefined;
+  const edLimit = editing && edSubject ? maxWeeklyFor(state, editing.classId, edSubject) : null;
+  const edCount = editing && edSubject ? subjectTotal(state, edSubject) : 0;
+  const edClassesWith = editing && edSubject ? state.classes.map(c => ({ name: c.name, count: entries.filter(e => e.classId === c.id && e.subject === edSubject).length })).filter(x => x.count > 0) : [];
+
+  const nav: { group: string; items: { id: View; label: string; badge?: string }[] }[] = [
+    { group: "VIEW ROUTINE", items: [{ id: "class", label: "By class" }, { id: "teacher", label: "By teacher" }, { id: "subject", label: "By subject" }, { id: "room", label: "By room" }, { id: "whole", label: "Whole school" }] },
+    { group: "DAILY TASKS", items: [{ id: "proxy", label: "Free teachers & proxy" }, { id: "form", label: "Form teachers", badge: String(state.classes.filter(c => !c.formTeacher).length) }] },
+    { group: "PLAN & REVIEW", items: [{ id: "principal", label: "Principal view", badge: h.grade }, { id: "coordinator", label: "Coordinator view" }, { id: "create", label: "Create routine" }, { id: "reports", label: "Reports" }, { id: "manage", label: "Manage" }] },
+  ];
+
+  return (
+    <div className={`min-h-screen${printScope === "class" ? " print-scope-class" : ""}`}>
+      <header className="no-print sticky top-0 z-20 bg-white border-b flex items-center gap-3 px-4 py-3">
+        <div className="w-10 h-10 rounded-xl bg-green-800 text-white flex items-center justify-center text-xl">📅</div>
+        <div><div className="font-bold text-lg leading-tight">Routine Manager</div><div className="text-xs text-slate-500">{active?.year} · {active?.label} · {active?.isActive ? "Active" : ""} · {sbStatus}</div></div>
+        <div className="ml-auto flex items-center gap-2">
+          <label className="text-sm text-slate-500">Routine</label>
+          <select className="border rounded-lg px-2 py-2" value={state.activeVersionId} onChange={e => update(s => { s.activeVersionId = Number(e.target.value); s.versions.forEach(v => v.isActive = v.id === Number(e.target.value)); return s; })}>
+            {state.versions.map(v => <option key={v.id} value={v.id}>{v.year} · {v.label}{v.isActive ? " (active)" : ""}</option>)}
+          </select>
+          <button className="border rounded-lg px-3 py-2" onClick={() => { const p = currentPrint(); printRoutine(p.title, p.scope); }}>Print / PDF</button>
+          <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => setView("create")}>Edit routine</button>
+        </div>
+      </header>
+      <div className="print-only">
+        <div style={{ fontSize: 20, fontWeight: 800 }}>{printTitle || `Routine Manager — ${active?.year} · ${active?.label}`}</div>
+        <div style={{ fontSize: 13, color: "#475569" }}>Printed {new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })} · Sun–Thu · Assembly 8:10</div>
+      </div>
+
+      <div className="flex">
+        <aside className="no-print w-56 shrink-0 p-4 hidden md:block">
+          {nav.map(g => (
+            <div key={g.group} className="mb-5">
+              <div className="text-[11px] tracking-wider text-slate-400 font-semibold mb-2">{g.group}</div>
+              {g.items.map(it => (
+                <button key={it.id} onClick={() => setView(it.id)} className={`w-full text-left px-3 py-2 rounded-lg mb-1 flex justify-between ${view === it.id ? "bg-green-100 font-semibold text-green-900" : "hover:bg-slate-100"}`}>
+                  <span>{it.label}</span>{it.badge && <span className="bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{it.badge}</span>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </aside>
+        <div className="no-print md:hidden flex gap-2 overflow-x-auto p-3 w-full">
+          {nav.flatMap(g => g.items).map(it => <button key={it.id} onClick={() => setView(it.id)} className={`shrink-0 px-3 py-1.5 rounded-full border ${view === it.id ? "bg-green-800 text-white" : "bg-white"}`}>{it.label}</button>)}
+        </div>
+
+        <main className="flex-1 p-4 max-w-6xl">
+          {view === "class" && (
+            <div>
+              <section className="bg-white rounded-2xl p-5 mb-4 flex flex-wrap gap-4 items-center hide-on-class-print">
+                <div className="w-20 h-20 rounded-full border-4 border-pink-200 flex items-center justify-center text-4xl font-bold text-red-600">{h.grade}</div>
+                <div><div className="font-bold text-lg">Timetable health</div><div className="text-slate-500">{h.score} / 100 · {h.issues} issues</div><button className="text-green-700 underline text-sm" onClick={() => setView("principal")}>Fix in Principal view →</button></div>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 flex-1 min-w-[280px]">
+                  <Stat dot="bg-red-500" title={`${h.clashes.length} double-booking`} sub={h.clashes[0] ? `${h.clashes[0].teacher} · ${DAYS[h.clashes[0].day]} P${h.clashes[0].period}` : "None"} />
+                  <Stat dot="bg-red-500" title={`${h.unassigned} unassigned periods`} sub="No teacher set" />
+                  <Stat dot="bg-amber-500" title={`${h.repeats.length} same-day repeats`} sub="Subject twice in a day" />
+                  <Stat dot="bg-amber-500" title={`${state.classes.length} classes`} sub={`${h.noForm} no form teacher`} />
+                  <Stat dot="bg-green-500" title={`${clashGroups(state).filter(g => g.merged).length} merged classes`} sub="Allowed overlap" />
+                  <Stat dot="" title={`${state.classes.length} classes · ${state.teachers.length} teachers`} sub="Sun–Thu · Assembly 8:10" />
+                </div>
+              </section>
+
+              <section className="bg-white rounded-2xl p-5">
+                <div className="flex flex-wrap items-center gap-3 mb-3">
+                  <button className="border rounded-lg px-3 py-2 no-print" onClick={() => setSelClass(prev => { const i = state.classes.findIndex(c => c.id === prev); return state.classes[(i - 1 + state.classes.length) % state.classes.length].id; })}>‹</button>
+                  <h1 className="text-2xl font-bold">Class {displayClass(cls.name)}</h1>
+                  <button className="border rounded-lg px-3 py-2 no-print" onClick={() => setSelClass(prev => { const i = state.classes.findIndex(c => c.id === prev); return state.classes[(i + 1) % state.classes.length].id; })}>›</button>
+                  <select className="border rounded-lg px-2 py-2 no-print" value={selClass} onChange={e => setSelClass(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select>
+                  <span className="text-slate-500 text-sm no-print">{clsEntries.length} periods · {freeSlots} free slots · ends {clsEntries.length <= 25 ? "12:30" : clsEntries.length <= 30 ? "1:15" : "2:00"}</span>
+                  <button className="border rounded-lg px-3 py-2 no-print" onClick={() => printRoutine(`Class ${displayClass(cls.name)} routine — ${active?.year} · ${active?.label}`, "class")}>🖨 Print routine</button>
+                  <span className="ml-auto bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-sm">{cls.formTeacher ? `Form teacher: ${cls.formTeacher}` : `No form teacher for ${displayClass(cls.name)}`}
+                    <select className="ml-2 border rounded px-1 py-1 bg-white no-print" value={cls.formTeacher} onChange={e => update(s => { const c = s.classes.find(x => x.id === cls.id); if (c) c.formTeacher = e.target.value; return s; })}>
+                      <option value="">Assign…</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select></span>
+                </div>
+                <p className="text-xs text-slate-400 mb-2 no-print">View only — change periods in Create routine.</p>
+                <Grid rows={classRows(cls.id)} />
+                <div className="mt-3 flex flex-wrap gap-2 text-sm"><span className="font-semibold">Periods / week</span>
+                  {clsCounts.map(c => <span key={c.subject} className="rounded-full px-3 py-1" style={{ background: colorFor(c.subject).bg }}><span style={{ color: colorFor(c.subject).bar }}>●</span> {c.subject} {c.count}</span>)}
+                  <span className="rounded-full px-3 py-1 bg-slate-100">No class {freeSlots}</span>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {view === "teacher" && <TeacherView state={state} sel={selTeacher} setSel={setSelTeacher} onPrint={(title: string) => printRoutine(title, "teacher")} />}
+          {view === "subject" && <SubjectView state={state} sel={selSubject} setSel={setSelSubject} />}
+          {view === "room" && <RoomView state={state} sel={selRoom} setSel={setSelRoom} />}
+          {view === "whole" && (
+            <div className="bg-white rounded-2xl p-5">
+              <h1 className="text-2xl font-bold mb-1">Whole school — {active?.year} · {active?.label}</h1>
+              <p className="text-sm text-slate-500 mb-4">Print / PDF: use your browser print dialog.</p>
+              {state.classes.map(c => (
+                <div key={c.id} className="mb-6 break-inside-avoid">
+                  <h2 className="font-bold text-lg mb-2">Class {displayClass(c.name)}{c.formTeacher ? ` · Form teacher ${c.formTeacher}` : ""}</h2>
+                  <Grid rows={classRows(c.id)} />
+                </div>
+              ))}
+            </div>
+          )}
+          {view === "proxy" && <ProxyView state={state} />}
+          {view === "form" && <FormView state={state} setView={setView} />}
+          {view === "principal" && <PrincipalView state={state} update={update} setView={setView} />}
+          {view === "coordinator" && <CoordinatorView state={state} />}
+          {view === "create" && <CreateView state={state} update={update} setEntry={setEntry} openEditor={openEditor} dragMsg={dragMsg} setDragMsg={setDragMsg} moveEntry={moveEntry} classRows={classRows} />}
+          {view === "reports" && <ReportsView state={state} update={update} />}
+          {view === "manage" && <ManageView state={state} update={update} />}
+        </main>
+      </div>
+
+      {editing && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end md:items-center justify-center p-3" onClick={() => setEditing(null)}>
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-start"><h2 className="font-bold text-lg">{displayClass(state.classes.find(c => c.id === editing.classId)?.name || "")} · {DAYS[editing.day]} · P{editing.period}</h2><button onClick={() => setEditing(null)} className="text-xl px-2">×</button></div>
+            {edEntry && edMapping.length > 0 && !edMapping.some(m => m.subject === edEntry.subject) && <p className="text-amber-700 bg-amber-50 rounded-lg p-2 text-sm mt-2">This period currently has {edEntry.subject} with {edEntry.teacher}, which is not in {displayClass(state.classes.find(c => c.id === editing.classId)?.name || "")}&apos;s saved mapping.</p>}
+            <label className="block text-sm font-semibold mt-3">1 · Subject — set first</label>
+            <select className="w-full border rounded-lg px-2 py-2 mt-1" value={edSubject} onChange={e => { const s = e.target.value; setEdSubject(s); const t = edMapping.find(m => m.subject === s)?.teacher; setEdTeacher(t || ""); }}>
+              <option value="">— Choose a subject —</option>
+              {edSubjects.map(s => <option key={s} value={s}>{s}{edMapping.find(m => m.subject === s) ? ` (${edMapping.find(m => m.subject === s)?.periodsPerWeek}/week)` : ""}</option>)}
+            </select>
+            {!edMapping.length && <p className="text-xs text-slate-500 mt-1">No saved mapping for this class yet — create it in Manage → Class subjects &amp; mapping first.</p>}
+            <label className="block text-sm font-semibold mt-3">2 · Teacher — for that subject</label>
+            <select className="w-full border rounded-lg px-2 py-2 mt-1" value={edTeacher} onChange={e => setEdTeacher(e.target.value)}>
+              <option value="">No teacher</option>
+              {edMappedTeacher && <option value={edMappedTeacher}>{edMappedTeacher} — mapped for {edSubject}</option>}
+              {state.teachers.filter(t => t !== edMappedTeacher).map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+            {edMappedTeacher && edTeacher === edMappedTeacher && <p className="text-xs text-green-700 mt-1">{edMappedTeacher} is the teacher mapped for {edSubject} in {displayClass(state.classes.find(c => c.id === editing.classId)?.name || "")}.</p>}
+            <label className="block text-sm font-semibold mt-3">Room</label>
+            <input className="w-full border rounded-lg px-2 py-2 mt-1" value={edRoom} onChange={e => setEdRoom(e.target.value)} placeholder="e.g. Room 12 (optional)" />
+            {edBusy && <div className="bg-red-50 border border-red-200 rounded-xl p-3 mt-3 text-sm"><b>{edTeacher} already teaches {edBusy.entries.map(x => displayClass(state.classes.find(c => c.id === x.classId)?.name || "")).join(", ")} ({edBusy.entries[0]?.subject}) in this period — saving will double-book them.</b><div className="mt-2 flex flex-wrap gap-2">{edAvailable.map(t => <button key={t} className="bg-white border rounded-full px-3 py-1" onClick={() => setEdTeacher(t)}>{t}</button>)}</div></div>}
+            {!edBusy && edAvailable.length > 0 && <div className="mt-3 text-sm"><b>Available teachers in this period ({DAYS[editing.day]} · P{editing.period}) — tap to pick</b><div className="mt-2 flex flex-wrap gap-2">{edAvailable.slice(0, 12).map(t => <button key={t} className="bg-green-50 border rounded-full px-3 py-1" onClick={() => setEdTeacher(t)}>{t}</button>)}</div></div>}
+            {edRepeat && <p className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-sm mt-3">⚠ {edSubject} already appears {edRepeat.count}× in this class on {DAYS[editing.day]} — same-day repeat.</p>}
+            {edLimit !== null && edCount >= edLimit && <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mt-3 text-sm"><b>{edSubject} already has {edCount} periods this week — its max weekly count is {edLimit}. Saving takes it to {edCount + 1}, over the limit.</b><div className="mt-2"><b>Classes with {edSubject} this week</b>{edClassesWith.map(c => <div key={c.name} className="flex justify-between"><span>{displayClass(c.name)}</span><span>{c.count}</span></div>)}</div></div>}
+            <div className="sticky bottom-0 bg-white pt-3 mt-4 flex gap-2">
+              <button className="flex-1 bg-green-800 text-white rounded-lg py-2 font-semibold" onClick={() => { setEntry(editing.classId, editing.day, editing.period, edSubject, edTeacher, edRoom); setEditing(null); }}>Save</button>
+              <button className="border rounded-lg px-4 py-2" onClick={() => setEditing(null)}>Cancel</button>
+              <button className="border rounded-lg px-4 py-2 text-red-600" onClick={() => { setEntry(editing.classId, editing.day, editing.period, "", "", ""); setEditing(null); }}>Clear</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Stat({ dot, title, sub }: { dot: string; title: string; sub: string }) {
+  return <div className="border rounded-xl p-3"><div className="flex gap-2 items-start"><span className={`w-2.5 h-2.5 rounded-full mt-1.5 ${dot}`} /><div><div className="font-bold text-sm">{title}</div><div className="text-xs text-slate-500">{sub}</div></div></div></div>;
+}
+
+/* ---------- sub-views ---------- */
+function TeacherView({ state, sel, setSel, onPrint }: { state: State; sel: string; setSel: (s: string) => void; onPrint: (title: string) => void }) {
+  const es = entriesForVersion(state).filter(e => e.teacher === sel);
+  const free = 35 - new Set(es.map(e => `${e.day}|${e.period}`)).size;
+  const ver = state.versions.find(v => v.id === state.activeVersionId) || state.versions[0];
+  return (
+    <div className="bg-white rounded-2xl p-5">
+      <div className="flex gap-3 items-center flex-wrap"><h1 className="text-2xl font-bold">Teacher routine</h1>
+        <select className="border rounded-lg px-2 py-2 no-print" value={sel} onChange={e => setSel(e.target.value)}>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select>
+        <span className="text-slate-500 text-sm no-print">{es.length} periods / week · {free} free slots</span>
+        <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(`Teacher routine — ${sel} — ${ver?.year} · ${ver?.label}`)}>🖨 Print routine</button></div>
+      <p className="text-sm text-slate-500 mt-1">Subjects: {(state.teacherSubjects.find(t => t.teacher === sel)?.subjects || []).join(", ") || "—"}</p>
+      <div className="overflow-x-auto mt-3"><table className="w-full min-w-[700px] border-separate" style={{ borderSpacing: 6 }}>
+        <thead><tr><th className="text-left text-xs">Day</th>{PERIODS.map(p => <th key={p.n} className="text-left text-xs">{p.label}<div className="text-slate-400 font-normal">{p.time}</div></th>)}</tr></thead>
+        <tbody>{DAYS.map((d, di) => <tr key={d}><td className="font-semibold text-sm">{d}</td>{PERIODS.map(p => {
+          const e = es.find(x => x.day === di && x.period === p.n);
+          return <td key={p.n}>{e ? <div className="rounded-xl px-3 py-2 h-[62px]" style={{ background: colorFor(e.subject).bg, borderLeft: `4px solid ${colorFor(e.subject).bar}` }}><div className="font-semibold text-sm">{e.subject}</div><div className="text-xs text-slate-600">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")}</div></div> : <div className="h-[62px] rounded-xl border border-dashed border-slate-200 text-xs text-slate-400 flex items-center justify-center">Free</div>}</td>;
+        })}</tr>)}</tbody></table></div>
+    </div>
+  );
+}
+function SubjectView({ state, sel, setSel }: { state: State; sel: string; setSel: (s: string) => void }) {
+  const subjects = [...new Set(entriesForVersion(state).map(e => e.subject))].sort();
+  const es = entriesForVersion(state).filter(e => e.subject === sel);
+  const classes = [...new Set(es.map(e => e.classId))].length;
+  const teachers = [...new Set(es.map(e => e.teacher).filter(Boolean))];
+  return (
+    <div className="bg-white rounded-2xl p-5">
+      <div className="flex gap-3 items-center flex-wrap"><h1 className="text-2xl font-bold">Subject routine</h1>
+        <select className="border rounded-lg px-2 py-2" value={sel} onChange={e => setSel(e.target.value)}>{subjects.map(s => <option key={s} value={s}>{s}</option>)}</select>
+        <span className="text-slate-500 text-sm">{es.length} periods · {classes} classes · {teachers.length} teachers</span></div>
+      <div className="overflow-x-auto mt-3"><table className="w-full min-w-[700px] border-separate" style={{ borderSpacing: 6 }}>
+        <thead><tr><th className="text-left text-xs">Day</th>{PERIODS.map(p => <th key={p.n} className="text-left text-xs">{p.label}</th>)}</tr></thead>
+        <tbody>{DAYS.map((d, di) => <tr key={d}><td className="font-semibold text-sm">{d}</td>{PERIODS.map(p => {
+          const list = es.filter(x => x.day === di && x.period === p.n);
+          return <td key={p.n}>{list.length ? <div className="rounded-xl px-2 py-2 text-xs" style={{ background: colorFor(sel).bg }}>{list.map(e => <div key={e.id}>{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.teacher}</div>)}</div> : <div className="text-slate-300 text-center">—</div>}</td>;
+        })}</tr>)}</tbody></table></div>
+    </div>
+  );
+}
+function RoomView({ state, sel, setSel }: { state: State; sel: string; setSel: (s: string) => void }) {
+  const rooms = [...new Set(entriesForVersion(state).map(e => e.room).filter(Boolean)), ...state.rooms];
+  if (!rooms.length) return <div className="bg-white rounded-2xl p-5"><h1 className="text-2xl font-bold">Room routine</h1><p className="text-slate-500 mt-2">No rooms set yet. Add a room in Manage → Step 1, or set a room on a period in Create routine. Room clashes will be flagged here and in the Principal view.</p></div>;
+  const es = entriesForVersion(state).filter(e => e.room === sel);
+  return (
+    <div className="bg-white rounded-2xl p-5">
+      <div className="flex gap-3 items-center"><h1 className="text-2xl font-bold">Room routine</h1>
+        <select className="border rounded-lg px-2 py-2" value={sel || rooms[0]} onChange={e => setSel(e.target.value)}>{rooms.map(r => <option key={r} value={r}>{r}</option>)}</select>
+        <span className="text-slate-500 text-sm">{es.length} periods / week</span></div>
+      <div className="overflow-x-auto mt-3"><table className="w-full min-w-[700px] border-separate" style={{ borderSpacing: 6 }}>
+        <thead><tr><th className="text-left text-xs">Day</th>{PERIODS.map(p => <th key={p.n} className="text-left text-xs">{p.label}</th>)}</tr></thead>
+        <tbody>{DAYS.map((d, di) => <tr key={d}><td className="font-semibold text-sm">{d}</td>{PERIODS.map(p => {
+          const e = es.find(x => x.day === di && x.period === p.n);
+          return <td key={p.n}>{e ? <div className="rounded-xl px-2 py-2 text-xs" style={{ background: colorFor(e.subject).bg }}><b>{e.subject}</b><br />{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.teacher}</div> : <div className="text-slate-300 text-center">—</div>}</td>;
+        })}</tr>)}</tbody></table></div>
+    </div>
+  );
+}
+function ProxyView({ state }: { state: State }) {
+  const [day, setDay] = useState(2); const [period, setPeriod] = useState(3); const [needClass, setNeedClass] = useState("");
+  const free = freeTeachers(state, day, period);
+  const busy = busyTeachers(state, day, period);
+  const unstaffed = entriesForVersion(state).filter(e => e.day === day && e.period === period && !e.teacher);
+  const needSubject = unstaffed.find(e => String(e.classId) === needClass)?.subject || unstaffed[0]?.subject || "";
+  const best = free.filter(t => (state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).includes(needSubject));
+  return (
+    <div className="bg-white rounded-2xl p-5">
+      <h1 className="text-2xl font-bold">Free teachers &amp; proxy</h1>
+      <p className="text-sm text-slate-500">Pick a day and period to see who is free to cover.</p>
+      <div className="flex gap-2 mt-3 flex-wrap">
+        <select className="border rounded-lg px-2 py-2" value={day} onChange={e => setDay(Number(e.target.value))}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>
+        <select className="border rounded-lg px-2 py-2" value={period} onChange={e => setPeriod(Number(e.target.value))}>{PERIODS.map(p => <option key={p.n} value={p.n}>{p.label} {p.time}</option>)}</select>
+        <select className="border rounded-lg px-2 py-2" value={needClass} onChange={e => setNeedClass(e.target.value)}>
+          <option value="">Cover for… (unstaffed class)</option>
+          {unstaffed.map(e => <option key={e.id} value={e.classId}>{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</option>)}
+        </select>
+      </div>
+      {needSubject && <div className="mt-4"><h2 className="font-bold">Best cover — teaches {needSubject}</h2><div className="flex flex-wrap gap-2 mt-2">{best.length ? best.map(t => <span key={t} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold">{t}</span>) : <span className="text-slate-500 text-sm">No free teacher assigned to {needSubject}.</span>}</div></div>}
+      <div className="grid md:grid-cols-2 gap-4 mt-4">
+        <div><h2 className="font-bold text-green-700">Free ({free.length})</h2><ul className="mt-2 space-y-1">{free.map(t => <li key={t} className="border rounded-lg px-3 py-2 text-sm">{t} <span className="text-slate-400">· {(state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).join(", ")}</span></li>)}</ul></div>
+        <div><h2 className="font-bold text-red-600">Busy ({busy.length})</h2><ul className="mt-2 space-y-1">{busy.map(b => <li key={b.teacher} className="border rounded-lg px-3 py-2 text-sm">{b.teacher} — {b.entries.map(e => `${displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} ${e.subject}`).join(", ")}</li>)}</ul>
+          <h2 className="font-bold mt-4">No teacher in this period ({unstaffed.length})</h2><ul className="mt-2 space-y-1">{unstaffed.map(e => <li key={e.id} className="border rounded-lg px-3 py-2 text-sm">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</li>)}</ul></div>
+      </div>
+    </div>
+  );
+}
+function FormView({ state, setView }: { state: State; setView: (v: "principal") => void }) {
+  return (
+    <div className="bg-white rounded-2xl p-5">
+      <h1 className="text-2xl font-bold">Form teachers</h1>
+      <p className="text-sm text-slate-500">Per-class oversight for the Principal.</p>
+      <table className="w-full mt-3 text-sm"><thead><tr className="text-left border-b"><th className="py-2">Class</th><th>Form teacher</th><th>Periods / week</th><th>Unstaffed</th><th>Teachers in class</th></tr></thead>
+        <tbody>{state.classes.map(c => {
+          const es = entriesForVersion(state).filter(e => e.classId === c.id);
+          return <tr key={c.id} className="border-b"><td className="py-2 font-semibold">{displayClass(c.name)}</td><td>{c.formTeacher || <span className="text-amber-600">Not assigned</span>}</td><td>{es.length}</td><td>{es.filter(e => !e.teacher).length}</td><td>{[...new Set(es.map(e => e.teacher).filter(Boolean))].join(", ")}</td></tr>;
+        })}</tbody></table>
+      <button className="mt-4 text-green-700 underline" onClick={() => setView("principal")}>Open Principal view →</button>
+    </div>
+  );
+}
+function PrincipalView({ state, update, setView }: { state: State; update: (fn: (s: State) => State) => void; setView: (v: "create") => void }) {
+  const [day, setDay] = useState(2); const [period, setPeriod] = useState(3);
+  const h = health(state);
+  const clashes = h.clashes;
+  return (
+    <div className="space-y-4">
+      <section className="bg-white rounded-2xl p-5">
+        <div className="flex flex-wrap gap-3 items-center"><h1 className="text-2xl font-bold">Principal view</h1><span className="text-2xl font-bold text-red-600 border-4 border-pink-200 rounded-full w-12 h-12 flex items-center justify-center">{h.grade}</span><span className="text-slate-500">{h.score} / 100</span>
+          <button className="ml-auto bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => setView("create")}>Improve — auto create</button></div>
+        <div className="grid md:grid-cols-3 gap-3 mt-3">{h.deductions.map(d => <div key={d.label} className="border rounded-xl p-3"><div className="font-bold text-sm">{d.label}: {d.count}</div><div className="text-xs text-slate-500">{d.detail}</div><div className="text-xs text-red-600">−{d.points} points</div></div>)}</div>
+      </section>
+      <section className="bg-white rounded-2xl p-5">
+        <h2 className="font-bold text-lg">Warnings &amp; suggestions</h2>
+        {clashes.length === 0 && h.repeats.length === 0 && <p className="text-green-700 mt-2">✓ No clashes — no warnings.</p>}
+        {clashes.map((g, i) => {
+          const free = freeTeachers(state, g.day, g.period).filter(t => (state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).includes(g.entries[0]?.subject || ""));
+          return <div key={i} className="border border-red-200 bg-red-50 rounded-xl p-3 mt-2 text-sm"><b>{g.teacher} is double-booked {DAYS[g.day]} P{g.period}</b> — {g.entries.map(e => displayClass(state.classes.find(c => c.id === e.classId)?.name || "")).join(" + ")} ({g.entries[0]?.subject}). {free.length ? `Free teachers who teach ${g.entries[0]?.subject}: ${free.join(", ")}.` : "No free teacher for that subject — move a class, or allow the overlap in Manage → Overlap rules."}</div>;
+        })}
+        {h.repeats.slice(0, 8).map((r, i) => <div key={i} className="border border-amber-200 bg-amber-50 rounded-xl p-3 mt-2 text-sm"><b>{displayClass(state.classes.find(c => c.id === r.classId)?.name || "")}</b> has {r.subject} {r.count}× on {DAYS[r.day]}. Move the extra lesson to a day that class has no {r.subject}.</div>)}
+      </section>
+      <section className="bg-white rounded-2xl p-5">
+        <h2 className="font-bold text-lg">Period-wise — who is teaching which class</h2>
+        <div className="flex gap-2 mt-2"><select className="border rounded-lg px-2 py-2" value={day} onChange={e => setDay(Number(e.target.value))}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>
+          <select className="border rounded-lg px-2 py-2" value={period} onChange={e => setPeriod(Number(e.target.value))}>{PERIODS.map(p => <option key={p.n} value={p.n}>{p.label} {p.time}</option>)}</select></div>
+        <table className="w-full mt-3 text-sm"><thead><tr className="text-left border-b"><th className="py-2">Class</th><th>Subject</th><th>Teacher</th><th>Room</th></tr></thead>
+          <tbody>{state.classes.map(c => { const e = entryAt(state, c.id, day, period); return <tr key={c.id} className="border-b"><td className="py-2 font-semibold">{displayClass(c.name)}</td><td>{e?.subject || "—"}</td><td>{e?.teacher || <span className="text-red-600">No teacher</span>}</td><td>{e?.room || "—"}</td></tr>; })}</tbody></table>
+      </section>
+    </div>
+  );
+}
+function CoordinatorView({ state }: { state: State }) {
+  const [day, setDay] = useState(2);
+  return (
+    <div className="bg-white rounded-2xl p-5">
+      <h1 className="text-2xl font-bold">Coordinator view</h1>
+      <p className="text-sm text-slate-500">Period-wise class-teacher view for the Coordinator — separate from the Principal view.</p>
+      <select className="border rounded-lg px-2 py-2 mt-3" value={day} onChange={e => setDay(Number(e.target.value))}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>
+      <div className="overflow-x-auto mt-3"><table className="w-full min-w-[640px] text-sm"><thead><tr className="text-left border-b"><th className="py-2">Class</th>{PERIODS.map(p => <th key={p.n}>{p.label}</th>)}</tr></thead>
+        <tbody>{state.classes.map(c => <tr key={c.id} className="border-b">{[<td key="n" className="py-2 font-semibold">{displayClass(c.name)}</td>, ...PERIODS.map(p => { const e = entryAt(state, c.id, day, p.n); return <td key={p.n} className="py-2">{e ? <span><b>{e.subject}</b><br /><span className="text-slate-500">{e.teacher || "No teacher"}</span></span> : "—"}</td>; })]}</tr>)}</tbody></table></div>
+    </div>
+  );
+}
+
+/* ---------- Create routine ---------- */
+function autoCreate(state: State, opts: { formP1: boolean; sameSlot: boolean; bvEv: boolean; timeOff: boolean }): { entries: Entry[]; unplaced: { classId: number; subject: string; teacher: string }[]; merged: number } {
+  const vid = Math.max(0, ...state.versions.map(v => v.id)) + 1;
+  const placed: Entry[] = []; const unplaced: { classId: number; subject: string; teacher: string }[] = [];
+  let merged = 0; let id = Math.max(0, ...state.entries.map(e => e.id)) + 1;
+  const ordered = [...state.classes].sort((a, b) => {
+    const ra = state.priority.indexOf(a.id); const rb = state.priority.indexOf(b.id);
+    return (ra === -1 ? 99 : ra) - (rb === -1 ? 99 : rb);
+  });
+  const busy = (teacher: string, day: number, period: number) => placed.some(e => e.teacher === teacher && e.day === day && e.period === period);
+  const off = (teacher: string, day: number, period: number) => opts.timeOff && state.unavailable.some(u => u.teacher === teacher && u.day === day && u.period === period);
+  const allowed = (teacher: string, subject: string, className: string, day: number, period: number) => {
+    const o = state.overlap.find(x => x.teacher === teacher);
+    if (o?.allowMultiple) return true;
+    if (o?.subjects.includes(subject)) return true;
+    if (opts.bvEv) {
+      const sib = placed.find(e => e.day === day && e.period === period && e.subject === subject && e.teacher === teacher && isBvEvPair(className, state.classes.find(c => c.id === e.classId)?.name || ""));
+      if (sib) { merged++; return true; }
+    }
+    return false;
+  };
+  for (const cls of ordered) {
+    const reqs = state.mapping.filter(m => m.classId === cls.id);
+    const rank = state.priority.indexOf(cls.id);
+    for (const req of reqs) {
+      const max = maxWeeklyFor(state, cls.id, req.subject) ?? req.periodsPerWeek;
+      const want = Math.min(req.periodsPerWeek, max);
+      // preferred period for same-slot rule: first free period for this subject
+      let slotPeriod = -1;
+      for (let count = 0; count < want; count++) {
+        let placedOne = false;
+        const periods = [...PERIODS].sort((a, b) => {
+          const pa = rank === -1 ? a.n : a.n + rank; const pb = rank === -1 ? b.n : b.n + rank;
+          return (opts.sameSlot && slotPeriod > 0 ? (a.n === slotPeriod ? -1 : 1) : 0) || pa - pb;
+        });
+        for (let d = 0; d < 5 && !placedOne; d++) for (const p of periods) {
+          if (placed.some(e => e.classId === cls.id && e.day === d && e.period === p.n)) continue;
+          if (opts.formP1 && p.n === 1 && cls.formTeacher && req.teacher !== cls.formTeacher) continue;
+          if (opts.formP1 && p.n === 1 && cls.formTeacher && req.teacher === cls.formTeacher) { /* form teacher gets P1 first — prefer it */ }
+          if (off(req.teacher, d, p.n)) continue;
+          if (busy(req.teacher, d, p.n) && !allowed(req.teacher, req.subject, cls.name, d, p.n)) continue;
+          if (opts.sameSlot && slotPeriod > 0 && p.n !== slotPeriod) continue;
+          placed.push({ id: id++, versionId: vid, classId: cls.id, day: d, period: p.n, subject: req.subject, teacher: req.teacher, room: "" });
+          if (opts.sameSlot && slotPeriod < 0) slotPeriod = p.n;
+          placedOne = true; break;
+        }
+        if (!placedOne) unplaced.push({ classId: cls.id, subject: req.subject, teacher: req.teacher });
+      }
+    }
+    // form teacher P1: if the form teacher teaches this class but has no P1, note is handled by the loop above (their subject is tried at P1 first via period order)
+  }
+  return { entries: placed, unplaced, merged };
+}
+
+function CreateView({ state, update, setEntry, openEditor, dragMsg, setDragMsg, moveEntry, classRows }: {
+  state: State; update: (fn: (s: State) => State) => void; setEntry: (c: number, d: number, p: number, s: string, t: string, r: string) => void;
+  openEditor: (c: number, d: number, p: number) => void; dragMsg: string; setDragMsg: (s: string) => void;
+  moveEntry: (e: Entry, d: number, p: number) => void;
+  classRows: (classId: number) => { day: number; period: number; entry?: Entry; clash?: boolean; merged?: boolean }[][];
+}) {
+  const [started, setStarted] = useState(false);
+  const [mode, setMode] = useState<"manual" | "auto">("manual");
+  const [clsId, setClsId] = useState(1);
+  const [mapClass, setMapClass] = useState(1);
+  const [preview, setPreview] = useState<{ entries: Entry[]; unplaced: { classId: number; subject: string; teacher: string }[]; merged: number } | null>(null);
+  const [opts, setOpts] = useState({ formP1: true, sameSlot: true, bvEv: true, timeOff: true });
+  const [newVersionLabel, setNewVersionLabel] = useState("Version 2");
+  const mapRows = state.mapping.filter(m => m.classId === mapClass);
+  const derived = useMemo(() => {
+    if (mapRows.length) return mapRows;
+    const by = new Map<string, { subject: string; teacher: string; count: number }>();
+    for (const e of entriesForVersion(state)) if (e.classId === mapClass && e.subject) {
+      const k = e.subject; const cur = by.get(k) || { subject: k, teacher: e.teacher, count: 0 }; cur.count++; by.set(k, cur);
+    }
+    return [...by.values()].map(x => ({ classId: mapClass, subject: x.subject, teacher: x.teacher, periodsPerWeek: x.count, maxWeekly: x.count }));
+  }, [state, mapClass, mapRows]);
+  const cls = state.classes.find(c => c.id === clsId) || state.classes[0];
+  const liveClashes = clashGroups(state).filter(g => !g.merged).length;
+  const liveRepeats = sameDayRepeats(state).length;
+  if (!started) return (
+    <div className="bg-white rounded-2xl p-8 text-center">
+      <h1 className="text-2xl font-bold">Create routine</h1>
+      <p className="text-slate-500 mt-2">Start a new routine — mapping first, then manual or auto-create.</p>
+      <button className="mt-5 bg-green-800 text-white rounded-lg px-6 py-3 font-semibold" onClick={() => setStarted(true)}>Create new</button>
+    </div>
+  );
+  return (
+    <div className="space-y-4">
+      <section className="bg-white rounded-2xl p-5">
+        <div className="flex gap-2"><button className={`px-4 py-2 rounded-lg font-semibold ${mode === "manual" ? "bg-green-800 text-white" : "border"}`} onClick={() => setMode("manual")}>Manual</button><button className={`px-4 py-2 rounded-lg font-semibold ${mode === "auto" ? "bg-green-800 text-white" : "border"}`} onClick={() => setMode("auto")}>Auto create</button></div>
+        <h2 className="font-bold text-lg mt-4">Class-subject mapping</h2>
+        <div className="flex gap-2 mt-2 flex-wrap"><select className="border rounded-lg px-2 py-2" value={mapClass} onChange={e => setMapClass(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select>
+          <span className="text-sm text-slate-500 self-center">{derived.reduce((a, m) => a + m.periodsPerWeek, 0)} of 35 periods in the week.</span></div>
+        <table className="w-full mt-3 text-sm"><thead><tr className="text-left border-b"><th className="py-2">1 · Subject</th><th>2 · Teacher</th><th>3 · Periods / week</th><th>Overlap — this subject</th><th>Multiple classes — any subject</th></tr></thead>
+          <tbody>{derived.map((m, i) => {
+            const ov = state.overlap.find(o => o.teacher === m.teacher);
+            return <tr key={i} className="border-b"><td className="py-2 font-semibold">{m.subject}</td>
+              <td><select className="border rounded px-1 py-1" value={m.teacher} onChange={e => update(s => { const r = s.mapping.find(x => x.classId === mapClass && x.subject === m.subject); if (r) r.teacher = e.target.value; else s.mapping.push({ classId: mapClass, subject: m.subject, teacher: e.target.value, periodsPerWeek: m.periodsPerWeek, maxWeekly: m.maxWeekly }); return s; })}>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></td>
+              <td><input type="number" min={0} max={7} className="border rounded px-2 py-1 w-16" value={m.periodsPerWeek} onChange={e => update(s => { const r = s.mapping.find(x => x.classId === mapClass && x.subject === m.subject); if (r) { r.periodsPerWeek = Number(e.target.value); r.maxWeekly = Math.max(r.maxWeekly, Number(e.target.value)); } return s; })} /></td>
+              <td><button className={`rounded-full px-3 py-1 text-xs ${ov?.subjects.includes(m.subject) ? "bg-green-100 text-green-800" : "bg-slate-100"}`} onClick={() => update(s => { const o = s.overlap.find(x => x.teacher === m.teacher); if (o) { o.subjects = o.subjects.includes(m.subject) ? o.subjects.filter(x => x !== m.subject) : [...o.subjects, m.subject]; } else s.overlap.push({ teacher: m.teacher, subjects: [m.subject], allowMultiple: false }); return s; })}>{ov?.subjects.includes(m.subject) ? "Allowed" : "Not allowed"}</button></td>
+              <td><button className={`rounded-full px-3 py-1 text-xs ${ov?.allowMultiple ? "bg-green-100 text-green-800" : "bg-slate-100"}`} onClick={() => update(s => { const o = s.overlap.find(x => x.teacher === m.teacher); if (o) o.allowMultiple = !o.allowMultiple; else s.overlap.push({ teacher: m.teacher, subjects: [], allowMultiple: true }); return s; })}>{ov?.allowMultiple ? "Allowed" : "Not allowed"}</button></td></tr>;
+          })}</tbody></table>
+        <button className="mt-3 bg-green-800 text-white rounded-lg px-4 py-2 text-sm font-semibold" onClick={() => update(s => { for (const m of derived) { const ex = s.mapping.find(x => x.classId === mapClass && x.subject === m.subject); if (ex) Object.assign(ex, m); else s.mapping.push({ ...m }); } return s; })}>Save mapping for {displayClass(state.classes.find(c => c.id === mapClass)?.name || "")}</button>
+        <div className="mt-4"><h3 className="font-bold">Priority classes — set in mapping</h3>
+          <div className="flex flex-wrap gap-2 mt-2">{state.classes.map(c => <button key={c.id} onClick={() => update(s => { s.priority = s.priority.includes(c.id) ? s.priority.filter(x => x !== c.id) : [...s.priority, c.id]; return s; })} className={`rounded-full px-3 py-1 text-sm border ${state.priority.includes(c.id) ? "bg-green-800 text-white" : "bg-white"}`}>{displayClass(c.name)}{state.priority.includes(c.id) ? ` #${state.priority.indexOf(c.id) + 1}` : ""}</button>)}</div>
+          <div className="flex gap-2 mt-2 flex-wrap">{state.priority.map((id, i) => <span key={id} className="bg-green-100 rounded-full px-3 py-1 text-sm">{i + 1}. {displayClass(state.classes.find(c => c.id === id)?.name || "")}
+            <button className="ml-1" onClick={() => update(s => { if (i > 0) { const a = s.priority; [a[i - 1], a[i]] = [a[i], a[i - 1]]; } return s; })}>↑</button>
+            <button onClick={() => update(s => { if (i < s.priority.length - 1) { const a = s.priority; [a[i + 1], a[i]] = [a[i], a[i + 1]]; } return s; })}>↓</button>
+            <button className="ml-1" onClick={() => update(s => { s.priority = s.priority.filter(x => x !== id); return s; })}>×</button></span>)}</div>
+        </div>
+        <div className="mt-4"><h3 className="font-bold">Form teacher — class-wise</h3>
+          <div className="grid md:grid-cols-3 gap-2 mt-2">{state.classes.map(c => <label key={c.id} className="flex justify-between border rounded-lg px-3 py-2 text-sm"><span>{displayClass(c.name)}</span><select value={c.formTeacher} onChange={e => update(s => { const x = s.classes.find(y => y.id === c.id); if (x) x.formTeacher = e.target.value; return s; })}><option value="">—</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></label>)}</div>
+        </div>
+      </section>
+
+      {mode === "manual" && (
+        <section className="bg-white rounded-2xl p-5">
+          <div className="flex gap-3 items-center flex-wrap"><h2 className="font-bold text-lg">Manual creation — {displayClass(cls.name)}</h2>
+            <select className="border rounded-lg px-2 py-2" value={clsId} onChange={e => setClsId(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select>
+            <span className="text-sm text-slate-500">Live conditions: {liveClashes} double-bookings · {liveRepeats} same-day repeats · drag a period to move it (desktop) or tap to edit.</span></div>
+          {dragMsg && <p className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-sm mt-2">{dragMsg}</p>}
+          <div className="overflow-x-auto mt-2"><table className="w-full min-w-[760px] border-separate" style={{ borderSpacing: 6 }}>
+            <thead><tr><th className="text-left text-xs">Day</th>{PERIODS.slice(0, 3).map(p => <th key={p.n} className="text-left text-xs">{p.label}<div className="text-slate-400 font-normal">{p.time}</div></th>)}<th className="text-xs text-slate-400">Tiffin</th>{PERIODS.slice(3).map(p => <th key={p.n} className="text-left text-xs">{p.label}<div className="text-slate-400 font-normal">{p.time}</div></th>)}</tr></thead>
+            <tbody>{classRows(clsId).map((row, di) => <tr key={di}><td className="font-semibold text-sm">{DAYS[di]}</td>
+              {row.slice(0, 3).map(c => <ManualCell key={c.period} c={c} openEditor={openEditor} setDragMsg={setDragMsg} moveEntry={moveEntry} />)}
+              <td className="rounded-lg text-center text-[10px] text-slate-500" style={{ background: "repeating-linear-gradient(45deg,#eef2ee,#eef2ee 6px,#e2e8e2 6px,#e2e8e2 12px)" }}>TIFFIN</td>
+              {row.slice(3).map(c => <ManualCell key={c.period} c={c} openEditor={openEditor} setDragMsg={setDragMsg} moveEntry={moveEntry} />)}
+            </tr>)}</tbody></table></div>
+        </section>
+      )}
+
+      {mode === "auto" && (
+        <section className="bg-white rounded-2xl p-5">
+          <h2 className="font-bold text-lg">Auto create</h2>
+          <div className="flex flex-wrap gap-3 mt-2 text-sm">
+            {([["formP1", "Form teacher has the 1st period with their own class"], ["sameSlot", "Same subject, same period on all weekdays"], ["bvEv", "Allow BV + EV overlap (same grade, same subject)"], ["timeOff", "Respect teacher time-off + strict rules"]] as const).map(([k, label]) => (
+              <label key={k} className="flex gap-2 items-center border rounded-lg px-3 py-2"><input type="checkbox" checked={opts[k]} onChange={e => setOpts({ ...opts, [k]: e.target.checked })} />{label}</label>
+            ))}
+          </div>
+          <p className="text-sm text-slate-500 mt-2">Priority classes (in order): {state.priority.map(id => displayClass(state.classes.find(c => c.id === id)?.name || "")).join(" → ") || "none — set them above"}. Priority #1 gets the strongest pull to P1.</p>
+          <div className="flex gap-2 mt-3"><input className="border rounded-lg px-2 py-2" value={newVersionLabel} onChange={e => setNewVersionLabel(e.target.value)} placeholder="New version label" />
+            <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => setPreview(autoCreate(state, opts))}>Generate preview</button></div>
+          {preview && <div className="mt-3 text-sm">
+            <p><b>Preview:</b> placed {preview.entries.length} periods · {preview.unplaced.length} unplaced · {preview.merged} merged-class overlaps placed ({preview.merged} BV + EV).</p>
+            {preview.unplaced.length > 0 && <ul className="mt-2 space-y-1">{preview.unplaced.slice(0, 20).map((u, i) => <li key={i} className="border rounded-lg px-3 py-1">{displayClass(state.classes.find(c => c.id === u.classId)?.name || "")} · {u.subject} · {u.teacher} — no free legal slot</li>)}</ul>}
+            <button className="mt-3 bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => update(s => {
+              const vid = Math.max(0, ...s.versions.map(v => v.id)) + 1;
+              s.versions.push({ id: vid, year: 2026, label: newVersionLabel || `Version ${vid}`, isActive: true });
+              s.versions.forEach(v => v.isActive = v.id === vid); s.activeVersionId = vid;
+              const base = Math.max(0, ...s.entries.map(e => e.id));
+              preview.entries.forEach((e, i) => s.entries.push({ ...e, id: base + i + 1, versionId: vid }));
+              return s;
+            })}>Save as new version</button>
+          </div>}
+        </section>
+      )}
+    </div>
+  );
+}
+function ManualCell({ c, openEditor, setDragMsg, moveEntry }: { c: { day: number; period: number; entry?: Entry; clash?: boolean; merged?: boolean }; openEditor: (c: number, d: number, p: number) => void; setDragMsg: (s: string) => void; moveEntry: (e: Entry, d: number, p: number) => void }) {
+  const [drag, setDrag] = useState(false);
+  const e = c.entry;
+  if (!e || !e.subject) return <td><button className="w-full h-[62px] rounded-xl border border-dashed border-slate-300 text-slate-400 text-xs" onClick={() => openEditor(c.entry?.classId || 0, c.day, c.period)} onDragOver={ev => ev.preventDefault()} onDrop={() => {}}>—</button></td>;
+  const col = colorFor(e.subject);
+  return <td><div draggable onDragStart={ev => { ev.dataTransfer.setData("text/plain", String(e.id)); (window as unknown as { __dragEntry?: Entry }).__dragEntry = e; }} onDragOver={ev => { ev.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={() => { const d = (window as unknown as { __dragEntry?: Entry }).__dragEntry; if (d) moveEntry(d, c.day, c.period); setDrag(false); }} onClick={() => openEditor(e.classId, c.day, c.period)} className={`rounded-xl px-3 py-2 h-[62px] cursor-move ${drag ? "ring-2 ring-green-500" : ""}`} style={{ background: c.clash ? "#fef2f2" : col.bg, borderLeft: `4px solid ${c.clash ? "#dc2626" : col.bar}` }}><div className="font-semibold text-sm">{e.subject}</div><div className="text-xs text-slate-600">{e.teacher}</div>{c.merged && <div className="text-[11px] font-semibold text-green-700">Merged BV+EV</div>}{c.clash && <div className="text-[11px] font-semibold text-red-600">Clash</div>}</div></td>;
+}
+
+/* ---------- Reports ---------- */
+function ReportsView({ state, update }: { state: State; update: (fn: (s: State) => State) => void }) {
+  const subjects = [...new Set(entriesForVersion(state).map(e => e.subject))].sort();
+  return (
+    <div className="space-y-4">
+      <section className="bg-white rounded-2xl p-5"><h1 className="text-2xl font-bold">Reports</h1>
+        <h2 className="font-bold mt-4">Class-wise weekly class count</h2>
+        <table className="w-full mt-2 text-sm"><thead><tr className="text-left border-b"><th className="py-2">Class</th><th>Periods / week</th><th>Staffed</th><th>No teacher</th><th>Free slots</th></tr></thead>
+          <tbody>{state.classes.map(c => { const es = entriesForVersion(state).filter(e => e.classId === c.id); return <tr key={c.id} className="border-b"><td className="py-2 font-semibold">{displayClass(c.name)}</td><td>{es.length}</td><td>{es.filter(e => e.teacher).length}</td><td>{es.filter(e => !e.teacher).length}</td><td>{35 - es.length}</td></tr>; })}</tbody></table>
+      </section>
+      <section className="bg-white rounded-2xl p-5"><h2 className="font-bold">Class-wise weekly subject count</h2>
+        <div className="overflow-x-auto mt-2"><table className="w-full min-w-[640px] text-sm"><thead><tr className="text-left border-b"><th className="py-2">Class</th>{subjects.map(s => <th key={s} className="py-2">{s}</th>)}</tr></thead>
+          <tbody>{state.classes.map(c => <tr key={c.id} className="border-b"><td className="py-2 font-semibold">{displayClass(c.name)}</td>{subjects.map(s => <td key={s} className="py-2 text-center">{entriesForVersion(state).filter(e => e.classId === c.id && e.subject === s).length || ""}</td>)}</tr>)}</tbody></table></div>
+      </section>
+      <section className="bg-white rounded-2xl p-5"><h2 className="font-bold">Subject-wise weekly limits</h2>
+        <table className="w-full mt-2 text-sm"><thead><tr className="text-left border-b"><th className="py-2">Subject</th><th>Periods / week (all classes)</th><th>Max weekly count</th></tr></thead>
+          <tbody>{subjects.map(s => { const lim = state.subjectLimits.find(l => l.subject === s); const total = subjectTotal(state, s); return <tr key={s} className="border-b"><td className="py-2 font-semibold">{s}</td><td>{total}</td><td><input type="number" className={`border rounded px-2 py-1 w-20 ${lim && total > lim.maxWeekly ? "border-red-500 bg-red-50" : ""}`} value={lim?.maxWeekly ?? ""} placeholder="—" onChange={e => update(st => { const ex = st.subjectLimits.find(l => l.subject === s); if (ex) ex.maxWeekly = Number(e.target.value); else st.subjectLimits.push({ subject: s, maxWeekly: Number(e.target.value) }); return st; })} />{lim && total > lim.maxWeekly && <span className="text-red-600 text-xs ml-2">Over limit by {total - lim.maxWeekly}</span>}</td></tr>; })}</tbody></table>
+      </section>
+    </div>
+  );
+}
+
+/* ---------- Manage ---------- */
+function ManageView({ state, update }: { state: State; update: (fn: (s: State) => State) => void }) {
+  const [newClass, setNewClass] = useState(""); const [newTeacher, setNewTeacher] = useState(""); const [newRoom, setNewRoom] = useState("");
+  const [confirm, setConfirm] = useState<{ kind: "class" | "teacher"; name: string; id: number } | null>(null);
+  const [dupClass, setDupClass] = useState(1); const [dupName, setDupName] = useState("Eight_E");
+  const [newYear, setNewYear] = useState(2027); const [newLabel, setNewLabel] = useState("Version 1");
+  const steps = [
+    { n: 1, label: "Classes & teachers", done: state.classes.length > 0 && state.teachers.length > 0 },
+    { n: 2, label: "Teacher subjects", done: state.teacherSubjects.some(t => t.subjects.length > 0) },
+    { n: 3, label: "Class mapping", done: state.mapping.length > 0 },
+    { n: 4, label: "Form teachers", done: state.classes.some(c => c.formTeacher) },
+    { n: 5, label: "Overlap rules", done: state.overlap.length > 0 },
+    { n: 6, label: "Years & versions", done: state.versions.length > 0 },
+    { n: 7, label: "Timetable rules", done: state.rules.some(r => r.mode !== "off") },
+  ];
+  return (
+    <div className="space-y-4">
+      <section className="bg-white rounded-2xl p-5">
+        <h1 className="text-2xl font-bold">Manage</h1>
+        <h2 className="font-bold mt-3">School setup — the standard order</h2>
+        <div className="grid md:grid-cols-2 gap-2 mt-2">{steps.map(s => <a key={s.n} href={`#step-${s.n}`} className="flex justify-between border rounded-lg px-3 py-2 text-sm"><span>Step {s.n} · {s.label}</span><span className={s.done ? "text-green-700 font-semibold" : "text-slate-400"}>{s.done ? "Done ✓" : "To do"}</span></a>)}</div>
+      </section>
+
+      <section id="step-1" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 1 · Classes &amp; teachers</h2>
+        <div className="grid md:grid-cols-2 gap-4 mt-3">
+          <div><div className="flex gap-2"><input className="border rounded-lg px-2 py-2 flex-1" placeholder="e.g. Eight_E" value={newClass} onChange={e => setNewClass(e.target.value)} /><button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => { if (!newClass.trim()) return; update(s => { s.classes.push({ id: Math.max(0, ...s.classes.map(c => c.id)) + 1, name: newClass.trim(), formTeacher: "" }); return s; }); setNewClass(""); }}>Add class</button></div>
+            <div className="flex flex-wrap gap-2 mt-2">{state.classes.map(c => <span key={c.id} className="bg-green-50 rounded-full px-3 py-1 text-sm">{displayClass(c.name)}<button className="ml-1 text-red-600 font-bold" onClick={() => setConfirm({ kind: "class", name: c.name, id: c.id })}>×</button></span>)}</div></div>
+          <div><div className="flex gap-2"><input className="border rounded-lg px-2 py-2 flex-1" placeholder="Teacher's name" value={newTeacher} onChange={e => setNewTeacher(e.target.value)} /><button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => { if (!newTeacher.trim()) return; update(s => { s.teachers.push(newTeacher.trim()); return s; }); setNewTeacher(""); }}>Add teacher</button></div>
+            <div className="flex flex-wrap gap-2 mt-2">{state.teachers.map(t => <span key={t} className="bg-green-50 rounded-full px-3 py-1 text-sm">{t}<button className="ml-1 text-red-600 font-bold" onClick={() => setConfirm({ kind: "teacher", name: t, id: 0 })}>×</button></span>)}</div>
+            <div className="flex gap-2 mt-3"><input className="border rounded-lg px-2 py-2 flex-1" placeholder="Room name" value={newRoom} onChange={e => setNewRoom(e.target.value)} /><button className="border rounded-lg px-4 py-2" onClick={() => { if (newRoom.trim()) update(s => { s.rooms.push(newRoom.trim()); return s; }); setNewRoom(""); }}>Add room</button></div>
+            <div className="flex flex-wrap gap-2 mt-2">{state.rooms.map(r => <span key={r} className="bg-slate-100 rounded-full px-3 py-1 text-sm">{r}</span>)}</div></div>
+        </div>
+        {confirm && <div className="bg-red-50 border border-red-200 rounded-xl p-3 mt-3 text-sm"><b>Remove {confirm.kind} “{confirm.name}”?</b> {confirm.kind === "class" ? "This deletes the class and its periods in every version, plus its mapping." : "This leaves their periods with no teacher in every version, and clears them as form teacher and mapped teacher."}
+          <div className="flex gap-2 mt-2"><button className="bg-red-600 text-white rounded-lg px-4 py-1.5" onClick={() => update(s => {
+            if (confirm.kind === "class") { s.entries = s.entries.filter(e => e.classId !== confirm.id); s.mapping = s.mapping.filter(m => m.classId !== confirm.id); s.classes = s.classes.filter(c => c.id !== confirm.id); }
+            else { s.entries.forEach(e => { if (e.teacher === confirm.name) e.teacher = ""; }); s.classes.forEach(c => { if (c.formTeacher === confirm.name) c.formTeacher = ""; }); s.mapping.forEach(m => { if (m.teacher === confirm.name) m.teacher = ""; }); s.teachers = s.teachers.filter(t => t !== confirm.name); }
+            return s;
+          })}>Remove</button><button className="border rounded-lg px-4 py-1.5" onClick={() => setConfirm(null)}>Cancel</button></div></div>}
+        <div className="mt-4"><h3 className="font-bold">Duplicate a class</h3><div className="flex gap-2 mt-2 flex-wrap"><select className="border rounded-lg px-2 py-2" value={dupClass} onChange={e => setDupClass(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select><input className="border rounded-lg px-2 py-2" value={dupName} onChange={e => setDupName(e.target.value)} /><button className="border rounded-lg px-4 py-2" onClick={() => update(s => {
+          const nid = Math.max(0, ...s.classes.map(c => c.id)) + 1; const src = s.classes.find(c => c.id === dupClass); if (!src) return s;
+          s.classes.push({ id: nid, name: dupName.trim() || `${src.name}_copy`, formTeacher: src.formTeacher });
+          const base = Math.max(0, ...s.entries.map(e => e.id));
+          s.entries.filter(e => e.classId === dupClass).forEach((e, i) => s.entries.push({ ...e, id: base + i + 1, classId: nid }));
+          s.mapping.filter(m => m.classId === dupClass).forEach(m => s.mapping.push({ ...m, classId: nid }));
+          return s;
+        })}>Duplicate with timetable</button></div></div>
+      </section>
+
+      <section id="step-2" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 2 · Teacher subjects</h2>
+        <p className="text-sm text-slate-500">Assign each teacher the subjects they teach. The period editor only offers mapped teachers first.</p>
+        <div className="grid md:grid-cols-2 gap-3 mt-3">{state.teachers.map(t => {
+          const subs = state.teacherSubjects.find(x => x.teacher === t)?.subjects || [];
+          const all = [...new Set(entriesForVersion(state).map(e => e.subject))].sort();
+          return <div key={t} className="border rounded-xl p-3"><b>{t}</b><div className="flex flex-wrap gap-1 mt-2">{all.map(s => <button key={s} onClick={() => update(st => { const row = st.teacherSubjects.find(x => x.teacher === t); if (row) row.subjects = row.subjects.includes(s) ? row.subjects.filter(x => x !== s) : [...row.subjects, s]; else st.teacherSubjects.push({ teacher: t, subjects: [s] }); return st; })} className={`rounded-full px-2 py-0.5 text-xs border ${subs.includes(s) ? "bg-green-800 text-white" : ""}`}>{s}</button>)}</div>
+            <div className="mt-2 text-xs"><b>Time-off:</b> {state.unavailable.filter(u => u.teacher === t).map(u => `${["Sun","Mon","Tue","Wed","Thu"][u.day]} P${u.period}`).join(", ") || "none"}
+              <select className="ml-2 border rounded px-1" value="" onChange={e => { const [d, p] = e.target.value.split("|").map(Number); if (!isNaN(d)) update(st => { st.unavailable.push({ teacher: t, day: d, period: p }); return st; }); }}><option value="">+ mark off…</option>{[0,1,2,3,4].flatMap(d => [1,2,3,4,5,6,7].map(p => <option key={`${d}-${p}`} value={`${d}|${p}`}>{["Sun","Mon","Tue","Wed","Thu"][d]} P{p}</option>))}</select></div></div>;
+        })}</div>
+      </section>
+
+      <section id="step-3" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 3 · Class subjects &amp; mapping</h2>
+        <p className="text-sm text-slate-500">1 · Subject — set first, 2 · Teacher — for that subject, 3 · Periods / week. Changing a subject re-points the teacher list; a teacher who does not teach the new subject is cleared to Auto. Saving rejects a duplicate subject in a class.</p>
+        {state.classes.map(c => (
+          <div key={c.id} className="mt-3 border rounded-xl p-3"><b>{displayClass(c.name)}</b>
+            <table className="w-full mt-2 text-sm"><thead><tr className="text-left border-b"><th>1 · Subject</th><th>2 · Teacher</th><th>3 · Periods / week</th></tr></thead>
+              <tbody>{state.mapping.filter(m => m.classId === c.id).map((m, i) => (
+                <tr key={i} className="border-b"><td className="py-1 font-semibold">{m.subject}</td>
+                  <td><select className="border rounded px-1 py-1" value={m.teacher} onChange={e => update(s => { const r = s.mapping.find(x => x.classId === c.id && x.subject === m.subject); if (r) r.teacher = e.target.value; return s; })}><option value="">Auto</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></td>
+                  <td><input type="number" className="border rounded px-2 py-1 w-16" value={m.periodsPerWeek} onChange={e => update(s => { const r = s.mapping.find(x => x.classId === c.id && x.subject === m.subject); if (r) r.periodsPerWeek = Number(e.target.value); return s; })} /></td></tr>
+              ))}</tbody></table>
+            <div className="flex gap-2 mt-2"><select className="border rounded px-2 py-1" id={`add-sub-${c.id}`} defaultValue=""><option value="">+ Add subject…</option>{[...new Set(entriesForVersion(state).map(e => e.subject))].sort().filter(s => !state.mapping.some(m => m.classId === c.id && m.subject === s)).map(s => <option key={s} value={s}>{s}</option>)}</select>
+              <button className="border rounded-lg px-3 py-1 text-sm" onClick={() => { const el = document.getElementById(`add-sub-${c.id}`) as HTMLSelectElement; const s = el?.value; if (!s) return; update(st => { if (st.mapping.some(m => m.classId === c.id && m.subject === s)) return st; st.mapping.push({ classId: c.id, subject: s, teacher: "", periodsPerWeek: 0, maxWeekly: 0 }); return st; }); }}>Add</button></div>
+          </div>
+        ))}
+      </section>
+
+      <section id="step-4" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 4 · Form teachers</h2>
+        <div className="grid md:grid-cols-3 gap-2 mt-2">{state.classes.map(c => <label key={c.id} className="flex justify-between border rounded-lg px-3 py-2 text-sm"><span>{displayClass(c.name)}</span><select value={c.formTeacher} onChange={e => update(s => { const x = s.classes.find(y => y.id === c.id); if (x) x.formTeacher = e.target.value; return s; })}><option value="">—</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></label>)}</div>
+      </section>
+
+      <section id="step-5" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 5 · Overlap rules — two separate options</h2>
+        <div className="grid md:grid-cols-2 gap-4 mt-2">
+          <div><h3 className="font-bold">Option 1 · Overlap — specific subjects only (merged classes)</h3><p className="text-xs text-slate-500">BV + EV of the same class, same subject, is always allowed.</p>
+            {state.teachers.map(t => { const o = state.overlap.find(x => x.teacher === t); const subs = [...new Set(entriesForVersion(state).map(e => e.subject))].sort(); return <div key={t} className="border rounded-lg p-2 mt-2 text-sm"><b>{t}</b><div className="flex flex-wrap gap-1 mt-1">{subs.map(s => <button key={s} onClick={() => update(st => { const oo = st.overlap.find(x => x.teacher === t); if (oo) oo.subjects = oo.subjects.includes(s) ? oo.subjects.filter(x => x !== s) : [...oo.subjects, s]; else st.overlap.push({ teacher: t, subjects: [s], allowMultiple: false }); return st; })} className={`rounded-full px-2 py-0.5 text-xs border ${o?.subjects.includes(s) ? "bg-green-800 text-white" : ""}`}>{s}</button>)}</div></div>; })}</div>
+          <div><h3 className="font-bold">Option 2 · Multiple classes — any subject</h3><p className="text-xs text-slate-500">e.g. PE — one teacher, several classes in the same period.</p>
+            {state.teachers.map(t => { const o = state.overlap.find(x => x.teacher === t); return <label key={t} className="flex justify-between border rounded-lg px-3 py-2 text-sm mt-2"><span>{t}</span><input type="checkbox" checked={!!o?.allowMultiple} onChange={() => update(st => { const oo = st.overlap.find(x => x.teacher === t); if (oo) oo.allowMultiple = !oo.allowMultiple; else st.overlap.push({ teacher: t, subjects: [], allowMultiple: true }); return st; })} /></label>; })}</div>
+        </div>
+      </section>
+
+      <section id="step-6" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 6 · Years &amp; versions</h2>
+        <div className="space-y-2 mt-2">{state.versions.map(v => <div key={v.id} className="flex gap-2 items-center border rounded-lg px-3 py-2 text-sm"><span>{v.year} · {v.label} {v.isActive ? "(active)" : ""} · {entriesForVersion(state, v.id).length} periods</span>
+          <button className="ml-auto border rounded px-2 py-1" onClick={() => update(s => { s.activeVersionId = v.id; s.versions.forEach(x => x.isActive = x.id === v.id); return s; })}>Make active</button>
+          <button className="border rounded px-2 py-1" disabled={v.isActive} onClick={() => update(s => { s.versions = s.versions.filter(x => x.id !== v.id); s.entries = s.entries.filter(e => e.versionId !== v.id); if (s.activeVersionId === v.id) { s.activeVersionId = s.versions[0]?.id || 1; } return s; })}>Delete</button></div>)}</div>
+        <div className="flex gap-2 mt-3 flex-wrap"><input type="number" className="border rounded-lg px-2 py-2 w-24" value={newYear} onChange={e => setNewYear(Number(e.target.value))} /><input className="border rounded-lg px-2 py-2" value={newLabel} onChange={e => setNewLabel(e.target.value)} />
+          <button className="border rounded-lg px-4 py-2" onClick={() => update(s => { const id = Math.max(0, ...s.versions.map(v => v.id)) + 1; s.versions.push({ id, year: newYear, label: newLabel, isActive: false }); return s; })}>Create blank version</button>
+          <button className="border rounded-lg px-4 py-2" onClick={() => update(s => { const id = Math.max(0, ...s.versions.map(v => v.id)) + 1; s.versions.push({ id, year: newYear, label: newLabel + " (copy)", isActive: false }); const base = Math.max(0, ...s.entries.map(e => e.id)); entriesForVersion(s).forEach((e, i) => s.entries.push({ ...e, id: base + i + 1, versionId: id })); return s; })}>Copy active version</button></div>
+      </section>
+
+      <section id="step-7" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 7 · Timetable rules</h2>
+        <p className="text-sm text-slate-500">26 plain-language rules. Each is Strict, Preference or Off, and scoped to Everyone or one teacher / class / subject.</p>
+        <div className="grid md:grid-cols-2 gap-2 mt-3">{state.rules.map(r => <div key={r.id} className="border rounded-lg p-3 text-sm"><div className="font-semibold">{r.label}</div>
+          <div className="flex gap-2 mt-2"><select className="border rounded px-1 py-1" value={r.mode} onChange={e => update(s => { const x = s.rules.find(y => y.id === r.id); if (x) x.mode = e.target.value as RuleMode; return s; })}><option value="strict">Strict</option><option value="preference">Preference</option><option value="off">Off</option></select>
+            <select className="border rounded px-1 py-1" value={r.scope} onChange={e => update(s => { const x = s.rules.find(y => y.id === r.id); if (x) x.scope = e.target.value; return s; })}><option>Everyone</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}{state.classes.map(c => <option key={c.id} value={displayClass(c.name)}>{displayClass(c.name)}</option>)}</select></div></div>)}</div>
+      </section>
+    </div>
+  );
+}
