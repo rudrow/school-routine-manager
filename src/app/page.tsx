@@ -550,12 +550,15 @@ function ProxyView({ state, update }: { state: State; update: (fn: (s: State) =>
   const [fNote, setFNote] = useState("");
   const fDay = dayIdxOf(fDate);
   const routineEntry = fDay >= 0 ? entryAt(state, fClass, fDay, fPeriod) : undefined;
-  // Prefill subject + absent teacher from the routine whenever the slot changes.
+  // Prefill subject + absent teacher from the routine whenever the form opens
+  // or the slot changes. (showForm must be a dependency: opening the form
+  // alone does not change the date/class/period, so without it the fields
+  // stayed blank on first open even though the hint showed the routine.)
   useEffect(() => {
     if (!showForm) return;
     setFSubject(routineEntry?.subject || "");
     setFAbsent(routineEntry?.teacher || "");
-  }, [fDate, fClass, fPeriod]);
+  }, [showForm, fDate, fClass, fPeriod]);
   function shiftMonth(delta: number) { let y = logYear, m = logMonth + delta; while (m < 0) { m += 12; y--; } while (m > 11) { m -= 12; y++; } setLogYear(y); setLogMonth(m); }
   const monthName = new Date(logYear, logMonth, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   const counts = proxyCountsForMonth(state, logYear, logMonth);
