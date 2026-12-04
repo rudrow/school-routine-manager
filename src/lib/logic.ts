@@ -10,6 +10,7 @@ export type RuleMode = "strict" | "preference" | "off";
 export type Rule = { id: string; label: string; mode: RuleMode; scope: string };
 export type VersionRow = { id: number; year: number; label: string; isActive: boolean };
 
+export type TeacherContact = { phone: string; email: string };
 export type State = {
   classes: ClassRow[]; teachers: string[]; entries: Entry[]; versions: VersionRow[];
   activeVersionId: number; mapping: MappingRow[]; proxyLog: ProxyEntry[]; teacherLeave: LeaveEntry[];
@@ -18,6 +19,11 @@ export type State = {
   subjectLimits: { subject: string; maxWeekly: number }[];
   rules: Rule[]; rooms: string[]; unavailable: { teacher: string; day: number; period: number }[];
   priority: number[]; // classIds in priority order
+  /** Teacher contacts for the free WhatsApp/email proxy notification:
+   *  keyed by teacher name. Empty for everyone until filled in Manage —
+   *  the app never invents a phone or email. Saved in the browser with
+   *  the rest of state. */
+  teacherContacts: Record<string, TeacherContact>;
 };
 
 export const RULES_DEFAULT: { id: string; label: string }[] = [
@@ -67,7 +73,7 @@ export function dedupeState(s: State): State {
   const classes: ClassRow[] = [];
   const seenClasses = new Set<number>();
   for (const c of s.classes) if (!seenClasses.has(c.id)) { seenClasses.add(c.id); classes.push(c); }
-  return { ...s, classes, teachers: [...new Set(s.teachers)], entries: dedupeEntries(s.entries) };
+  return { ...s, classes, teachers: [...new Set(s.teachers)], entries: dedupeEntries(s.entries), teacherContacts: s.teacherContacts || {} };
 }
 
 export function seedState(): State {
@@ -85,6 +91,7 @@ export function seedState(): State {
     subjectLimits: [],
     rules: RULES_DEFAULT.map(r => ({ ...r, mode: "strict" as RuleMode, scope: "Everyone" })),
     rooms: [], unavailable: [], priority: [1, 2, 3, 4],
+    teacherContacts: {},
   };
 }
 

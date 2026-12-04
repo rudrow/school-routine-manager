@@ -32,6 +32,43 @@ function formatWeekdayDMY(iso: string | Date): string {
   const d = typeof iso === "string" ? new Date(iso + "T12:00:00") : iso;
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "long", year: "numeric" });
 }
+/** Free proxy notification (no API, no cost): a Send button opens WhatsApp
+ *  (wa.me) or email (mailto) with the message prefilled — the user taps Send
+ *  in WhatsApp / their email app. The app cannot know if it was sent. */
+/** Normalise a phone number for wa.me: strip +, spaces, dashes. A Bangladesh
+ *  mobile starting with 0 (01XXXXXXXXX) becomes 8801XXXXXXXXX; a number
+ *  already starting with 880 (or another country code) is used as-is. */
+function normalizeWaPhone(phone: string): string {
+  const digits = (phone || "").replace(/[^0-9]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("880")) return digits;
+  if (digits.startsWith("0")) return "880" + digits.slice(1);
+  if (digits.length === 10 && digits.startsWith("1")) return "880" + digits;
+  return digits;
+}
+type NotifySlot = { coverTeacher: string; absentTeacher: string; className: string; subject: string; date: string; period: number };
+function notifyTexts(slot: NotifySlot): { waText: string; emailSubject: string; emailBody: string } {
+  const p = PERIODS.find(x => x.n === slot.period);
+  const when = `${formatWeekdayDMY(slot.date)}, Period P${slot.period}${p ? ` (${p.time})` : ""}`;
+  const covering = slot.absentTeacher ? `covering for ${slot.absentTeacher}` : "covering an unstaffed class";
+  const waText = `Hello ${slot.coverTeacher}, you are assigned as proxy for ${slot.className} ${slot.subject} on ${when}, ${covering}. — School Routine Manager`;
+  const emailSubject = `Proxy assignment — ${slot.className} ${slot.subject}, ${formatWeekdayDMY(slot.date)} P${slot.period}`;
+  const emailBody = [
+    `Hello ${slot.coverTeacher},`,
+    ``,
+    `You are assigned as proxy for ${slot.className} ${slot.subject} on ${formatWeekdayDMY(slot.date)}, Period P${slot.period}${p ? ` (${p.time})` : ""}, ${covering}.`,
+    ``,
+    `Date: ${formatWeekdayDMY(slot.date)}`,
+    `Period: P${slot.period}${p ? ` (${p.time})` : ""}`,
+    `Class: ${slot.className}`,
+    `Subject: ${slot.subject}`,
+    `Absent teacher: ${slot.absentTeacher || "— unstaffed —"}`,
+    `Cover teacher: ${slot.coverTeacher}`,
+    ``,
+    `— School Routine Manager`,
+  ].join("\n");
+  return { waText, emailSubject, emailBody };
+}
 /** Today, computed fresh from getDay() (0=Sun … 6=Sat) — no locale-string parsing.
  *  School days are Sun–Thu (0–4). On Fri/Sat there is no "Today" highlight
  *  (todayIdx = -1) and the mobile day list defaults to Sunday, the next school day. */
@@ -45,6 +82,43 @@ function todayNote(): string | null {
   const { now, isSchoolDay } = todayInfo();
   if (isSchoolDay) return null;
   return `Today is ${formatWeekdayDMY(now)} — no school. Showing Sunday, the next school day.`;
+}
+
+/** "Send" button for a proxy assignment. Opens a small chooser: WhatsApp
+ *  (wa.me link, prefilled) or Email (mailto, prefilled). Either option is
+ *  disabled with "Add phone/email in Manage" when that contact is missing —
+ *  a link is never opened with no recipient. The app cannot know whether
+ *  the user tapped Send in WhatsApp/email, so nothing is marked "notified". */
+function NotifyButton({ slot, contact }: { slot: NotifySlot; contact?: { phone: string; email: string } }) {
+  const [open, setOpen] = useState(false);
+  const phone = normalizeWaPhone(contact?.phone || "");
+  const email = (contact?.email || "").trim();
+  const { waText, emailSubject, emailBody } = notifyTexts(slot);
+  const waUrl = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(waText)}` : "";
+  const mailUrl = email ? `mailto:${email}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}` : "";
+  return (
+    <span className="relative inline-block no-print">
+      <button onClick={() => setOpen(v => !v)} className="shrink-0 border border-green-800 text-green-800 rounded-full px-2 py-0.5 text-[11px] font-semibold hover:bg-green-50">✉ Send</button>
+      {open && (
+        <span className="absolute right-0 z-20 mt-1 w-72 rounded-xl border bg-white shadow-lg p-3 text-left text-xs space-y-2 block">
+          <span className="block font-bold text-sm">Notify {slot.coverTeacher}</span>
+          <span className="block text-slate-500">Opens WhatsApp or your email app with the message ready — tap Send there. Free; the app itself sends nothing.</span>
+          {waUrl ? (
+            <a href={waUrl} target="_blank" rel="noreferrer" className="block bg-green-800 text-white rounded-lg px-3 py-2 font-semibold text-center">WhatsApp — {contact?.phone}</a>
+          ) : (
+            <span className="block bg-slate-100 text-slate-500 rounded-lg px-3 py-2 text-center">WhatsApp — no phone saved · add it in Manage</span>
+          )}
+          {mailUrl ? (
+            <a href={mailUrl} className="block border rounded-lg px-3 py-2 font-semibold text-center">Email — {email}</a>
+          ) : (
+            <span className="block bg-slate-100 text-slate-500 rounded-lg px-3 py-2 text-center">Email — no email saved · add it in Manage</span>
+          )}
+          <span className="block text-slate-400">“{waText}”</span>
+          <button onClick={() => setOpen(false)} className="block w-full text-center text-slate-500 underline">Close</button>
+        </span>
+      )}
+    </span>
+  );
 }
 
 type View = "class" | "teacher" | "subject" | "room" | "whole" | "proxy" | "form" | "principal" | "coordinator" | "create" | "reports" | "manage";
@@ -747,13 +821,13 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
           {cands.best.length > 0 && (
             <div className="mt-1">
               <div className="text-[11px] font-bold text-green-800">May cover — Best:</div>
-              <div className="flex flex-wrap gap-1 mt-0.5">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="leave-cover-btn bg-green-100 rounded-full px-2 py-0.5 text-[11px] font-semibold hover:bg-green-200 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.best.join(", ")}</span></div>
+              <div className="flex flex-wrap gap-1 mt-0.5">{cands.best.map(t => <span key={t} className="inline-flex items-center gap-1 bg-green-100 rounded-full pl-2 pr-1 py-0.5"><button onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="leave-cover-btn text-[11px] font-semibold hover:bg-green-200">{t} · Log cover</button><NotifyButton slot={{ coverTeacher: t, absentTeacher: selLeave, className: displayClass(state.classes.find(c => c.id === e.classId)?.name || ""), subject: e.subject, date: leaveDate, period: e.period }} contact={(state.teacherContacts || {})[t]} /></span>)}<span className="hidden print:inline text-[11px]">{cands.best.join(", ")}</span></div>
             </div>
           )}
           {cands.others.length > 0 && (
             <div className="mt-1">
               <div className="text-[11px] font-semibold text-slate-600">Also free:</div>
-              <div className="flex flex-wrap gap-1 mt-0.5">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="leave-cover-btn border rounded-full px-2 py-0.5 text-[11px] hover:bg-slate-50 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.others.join(", ")}</span></div>
+              <div className="flex flex-wrap gap-1 mt-0.5">{cands.others.map(t => <span key={t} className="inline-flex items-center gap-1 border rounded-full pl-2 pr-1 py-0.5"><button onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="leave-cover-btn text-[11px] hover:bg-slate-50">{t} · Log cover</button><NotifyButton slot={{ coverTeacher: t, absentTeacher: selLeave, className: displayClass(state.classes.find(c => c.id === e.classId)?.name || ""), subject: e.subject, date: leaveDate, period: e.period }} contact={(state.teacherContacts || {})[t]} /></span>)}<span className="hidden print:inline text-[11px]">{cands.others.join(", ")}</span></div>
             </div>
           )}
           {cands.best.length === 0 && cands.others.length === 0 && <p className="text-[11px] text-slate-500 mt-1">No teacher free</p>}
@@ -782,9 +856,9 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
               {unstaffed.map(e => <option key={e.id} value={e.classId}>{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</option>)}
             </select>
           </div>
-          {needSubject && <div className="mt-4"><h2 className="font-bold">Best cover — teaches {needSubject}</h2><div className="flex flex-wrap gap-2 mt-2">{best.length ? best.map(t => <button key={t} onClick={() => quickLog(t)} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold hover:bg-green-200">{t} · Log cover</button>) : <span className="text-slate-500 text-sm">No free teacher assigned to {needSubject}.</span>}</div></div>}
+          {needSubject && <div className="mt-4"><h2 className="font-bold">Best cover — teaches {needSubject}</h2><div className="flex flex-wrap gap-2 mt-2">{best.length ? best.map(t => { const slotEntry = needClass ? unstaffed.find(e => String(e.classId) === needClass) : unstaffed[0]; return <span key={t} className="inline-flex items-center gap-1 bg-green-100 rounded-full pl-3 pr-1 py-1 text-sm font-semibold"><span>{t}</span><button onClick={() => quickLog(t)} className="hover:underline">· Log cover</button><NotifyButton slot={{ coverTeacher: t, absentTeacher: slotEntry?.teacher || "", className: displayClass(state.classes.find(c => c.id === (slotEntry?.classId || 1))?.name || ""), subject: needSubject, date: dateForWeekday(day), period }} contact={(state.teacherContacts || {})[t]} /></span>; }) : <span className="text-slate-500 text-sm">No free teacher assigned to {needSubject}.</span>}</div></div>}
           <div className="grid md:grid-cols-2 gap-4 mt-4">
-            <div><h2 className="font-bold text-green-700">Free ({free.length})</h2><ul className="mt-2 space-y-1">{free.map(t => <li key={t} className="border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2"><span>{t} <span className="text-slate-400">· {(state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).join(", ")}</span></span><button onClick={() => quickLog(t)} className="shrink-0 text-green-800 underline text-xs">Log cover</button></li>)}</ul></div>
+            <div><h2 className="font-bold text-green-700">Free ({free.length})</h2><ul className="mt-2 space-y-1">{free.map(t => { const slotEntry = needClass ? unstaffed.find(e => String(e.classId) === needClass) : unstaffed[0]; return <li key={t} className="border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2"><span>{t} <span className="text-slate-400">· {(state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).join(", ")}</span></span><span className="flex items-center gap-2 shrink-0"><NotifyButton slot={{ coverTeacher: t, absentTeacher: slotEntry?.teacher || "", className: displayClass(state.classes.find(c => c.id === (slotEntry?.classId || 1))?.name || ""), subject: needSubject, date: dateForWeekday(day), period }} contact={(state.teacherContacts || {})[t]} /><button onClick={() => quickLog(t)} className="shrink-0 text-green-800 underline text-xs">Log cover</button></span></li>; })}</ul></div>
             <div><h2 className="font-bold text-red-600">Busy ({busy.length})</h2><ul className="mt-2 space-y-1">{busy.map(b => <li key={b.teacher} className="border rounded-lg px-3 py-2 text-sm">{b.teacher} — {b.entries.map(e => `${displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} ${e.subject}`).join(", ")}</li>)}</ul>
               <h2 className="font-bold mt-4">No teacher in this period ({unstaffed.length})</h2><ul className="mt-2 space-y-1">{unstaffed.map(e => <li key={e.id} className="border rounded-lg px-3 py-2 text-sm">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</li>)}</ul></div>
           </div>
@@ -845,7 +919,10 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
                   <span>
                     <b>{formatDMY(e.date)}</b>{e.day >= 0 ? ` · ${DAYS[e.day]}` : ""} · P{e.period} · {displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} {e.subject ? `· ${e.subject}` : ""} — {e.absentTeacher ? `${e.absentTeacher} → ` : ""}<b>{e.coverTeacher}</b>{e.note ? ` · ${e.note}` : ""}
                   </span>
-                  <button onClick={() => { if (confirmDelete === e.id) { update(s => { s.proxyLog = (s.proxyLog || []).filter(x => x.id !== e.id); return s; }); setConfirmDelete(0); } else setConfirmDelete(e.id); }} className="shrink-0 text-red-600 text-xs underline">{confirmDelete === e.id ? "Tap again to delete" : "×"}</button>
+                  <span className="flex items-center gap-2 shrink-0">
+                    <NotifyButton slot={{ coverTeacher: e.coverTeacher, absentTeacher: e.absentTeacher, className: displayClass(state.classes.find(c => c.id === e.classId)?.name || ""), subject: e.subject, date: e.date, period: e.period }} contact={(state.teacherContacts || {})[e.coverTeacher]} />
+                    <button onClick={() => { if (confirmDelete === e.id) { update(s => { s.proxyLog = (s.proxyLog || []).filter(x => x.id !== e.id); return s; }); setConfirmDelete(0); } else setConfirmDelete(e.id); }} className="shrink-0 text-red-600 text-xs underline">{confirmDelete === e.id ? "Tap again to delete" : "×"}</button>
+                  </span>
                 </li>
               ))}
             </ul>
@@ -1210,10 +1287,21 @@ function ManageView({ state, update }: { state: State; update: (fn: (s: State) =
             <div className="flex gap-2 mt-3"><input className="border rounded-lg px-2 py-2 flex-1" placeholder="Room name" value={newRoom} onChange={e => setNewRoom(e.target.value)} /><button className="border rounded-lg px-4 py-2" onClick={() => { if (newRoom.trim()) update(s => { s.rooms.push(newRoom.trim()); return s; }); setNewRoom(""); }}>Add room</button></div>
             <div className="flex flex-wrap gap-2 mt-2">{state.rooms.map(r => <span key={r} className="bg-slate-100 rounded-full px-3 py-1 text-sm">{r}</span>)}</div></div>
         </div>
+        <div className="mt-4">
+          <h3 className="font-bold">Teacher contacts — WhatsApp &amp; email</h3>
+          <p className="text-sm text-slate-500">Add each teacher’s mobile (for WhatsApp) and email. The “Send” button in Free teachers &amp; proxy uses these — free, no API. With no phone or email saved for a teacher, that option shows “Add it in Manage” instead of opening a message.</p>
+          <div className="grid md:grid-cols-2 gap-2 mt-2">{state.teachers.map(t => { const c = (state.teacherContacts || {})[t] || { phone: "", email: "" }; return (
+            <label key={t} className="flex flex-wrap items-center gap-2 border rounded-lg px-3 py-2 text-sm">
+              <span className="font-semibold w-24 shrink-0">{t}</span>
+              <input className="border rounded px-2 py-1 flex-1 min-w-[120px]" type="tel" placeholder="Mobile, e.g. 01XXXXXXXXX" value={c.phone} onChange={e => update(s => { if (!s.teacherContacts) s.teacherContacts = {}; s.teacherContacts[t] = { phone: e.target.value, email: (s.teacherContacts[t] || { phone: "", email: "" }).email }; return s; })} />
+              <input className="border rounded px-2 py-1 flex-1 min-w-[140px]" type="email" placeholder="Email" value={c.email} onChange={e => update(s => { if (!s.teacherContacts) s.teacherContacts = {}; s.teacherContacts[t] = { phone: (s.teacherContacts[t] || { phone: "", email: "" }).phone, email: e.target.value }; return s; })} />
+            </label>); })}
+          </div>
+        </div>
         {confirm && <div className="bg-red-50 border border-red-200 rounded-xl p-3 mt-3 text-sm"><b>Remove {confirm.kind} “{confirm.name}”?</b> {confirm.kind === "class" ? "This deletes the class and its periods in every version, plus its mapping." : "This leaves their periods with no teacher in every version, and clears them as form teacher and mapped teacher."}
           <div className="flex gap-2 mt-2"><button className="bg-red-600 text-white rounded-lg px-4 py-1.5" onClick={() => update(s => {
             if (confirm.kind === "class") { s.entries = s.entries.filter(e => e.classId !== confirm.id); s.mapping = s.mapping.filter(m => m.classId !== confirm.id); s.classes = s.classes.filter(c => c.id !== confirm.id); }
-            else { s.entries.forEach(e => { if (e.teacher === confirm.name) e.teacher = ""; }); s.classes.forEach(c => { if (c.formTeacher === confirm.name) c.formTeacher = ""; }); s.mapping.forEach(m => { if (m.teacher === confirm.name) m.teacher = ""; }); s.teachers = s.teachers.filter(t => t !== confirm.name); }
+            else { s.entries.forEach(e => { if (e.teacher === confirm.name) e.teacher = ""; }); s.classes.forEach(c => { if (c.formTeacher === confirm.name) c.formTeacher = ""; }); s.mapping.forEach(m => { if (m.teacher === confirm.name) m.teacher = ""; }); s.teachers = s.teachers.filter(t => t !== confirm.name); if (s.teacherContacts) delete s.teacherContacts[confirm.name]; }
             return s;
           })}>Remove</button><button className="border rounded-lg px-4 py-1.5" onClick={() => setConfirm(null)}>Cancel</button></div></div>}
         <div className="mt-4"><h3 className="font-bold">Duplicate a class</h3><div className="flex gap-2 mt-2 flex-wrap"><select className="border rounded-lg px-2 py-2" value={dupClass} onChange={e => setDupClass(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select><input className="border rounded-lg px-2 py-2" value={dupName} onChange={e => setDupName(e.target.value)} /><button className="border rounded-lg px-4 py-2" onClick={() => update(s => {

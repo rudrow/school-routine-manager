@@ -10,8 +10,14 @@ create table if not exists classes (
 create table if not exists teachers (
   id bigint primary key,
   name text not null unique,
-  allow_overlap boolean not null default false
+  allow_overlap boolean not null default false,
+  phone text not null default '',
+  email text not null default ''
 );
+-- Teacher contacts for the free WhatsApp/email proxy notification
+-- (added after the table was first created, for existing projects).
+alter table teachers add column if not exists phone text not null default '';
+alter table teachers add column if not exists email text not null default '';
 create table if not exists subjects (
   id bigint generated always as identity primary key,
   name text not null unique,
