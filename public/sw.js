@@ -1,9 +1,12 @@
 // School Routine Manager — app-shell service worker (PWA).
-// Caches only same-origin static assets (the app shell, icons, manifest).
+// Caches only same-origin static assets (icons, manifest, /_next/static/).
 // Never caches Supabase / API traffic or HTML documents: those always go
-// to the network, so routine data is never served stale from here.
-const CACHE = "srm-shell-v1";
-const SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
+// to the network, so routine data — and the page itself — is never served
+// stale from here. (An earlier version cached "/" itself; a cached page
+// from one deploy pointed at a CSS file that no longer existed after the
+// next deploy, so the site rendered with no stylesheet at all.)
+const CACHE = "srm-shell-v2";
+const SHELL = ["/manifest.webmanifest", "/icon.svg"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
