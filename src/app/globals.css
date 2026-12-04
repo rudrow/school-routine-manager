@@ -1,4 +1,4 @@
 @tailwind base; @tailwind components; @tailwind utilities;
 html,body{background:#f4f6f3}
 .print-only{display:none}
-@media print { .no-print{display:none !important} .print-only{display:block !important; padding:12px 0} body{background:#fff} main{max-width:none !important; padding:0 !important} .print-scope-class .hide-on-class-print{display:none !important} }
+@media print { .no-print{display:none !important} .print-only{display:block !important; padding:12px 0} body{background:#fff} main{max-width:none !important; padding:0 !important} .print-scope-class .hide-on-class-print{display:none !important} .print-table{display:block !important} .print-daylist{display:none !important} }
