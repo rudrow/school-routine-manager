@@ -22,6 +22,16 @@ async function downloadJpg(el: HTMLElement | null, filename: string) {
   a.click();
 }
 const slug = (s: string) => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+/** Display dates as day-month-year, e.g. "3 December 2026" / "Thu, 3 December 2026".
+ *  Input is an ISO "YYYY-MM-DD" string or a Date. Stored dates stay ISO — display only. */
+function formatDMY(iso: string | Date): string {
+  const d = typeof iso === "string" ? new Date(iso + "T12:00:00") : iso;
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+}
+function formatWeekdayDMY(iso: string | Date): string {
+  const d = typeof iso === "string" ? new Date(iso + "T12:00:00") : iso;
+  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "long", year: "numeric" });
+}
 const TODAY = ["Sun", "Mon", "Tue", "Wed", "Thu"].indexOf(new Date().toLocaleDateString("en-GB", { weekday: "short" }));
 const todayIdx = TODAY >= 0 && TODAY <= 4 ? TODAY : 3; // default Thu (school day in the reference)
 
@@ -52,6 +62,41 @@ export default function Home() {
   const [sbStatus, setSbStatus] = useState(supabaseConfigured ? "Supabase: connecting…" : "Demo mode — Supabase not set up yet");
   const [dragEntry, setDragEntry] = useState<Entry | null>(null);
   const [dragMsg, setDragMsg] = useState("");
+  // ---------- installable app (PWA): beforeinstallprompt -> "Install app" ----------
+  type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [installHint, setInstallHint] = useState(false);
+  const [installed, setInstalled] = useState(false);
+  // Mobile install banner: shown once on small/touch devices until dismissed.
+  const [installBanner, setInstallBanner] = useState(false);
+  const [isIOS, setIsIOS] = useState(false);
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem("srm-install-dismissed")) {
+        const mobile = window.matchMedia("(max-width: 768px)").matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+        if (mobile) setInstallBanner(true);
+      }
+      setIsIOS(/iPhone|iPad|iPod/i.test(navigator.userAgent));
+    } catch {}
+  }, []);
+  function dismissInstallBanner() {
+    try { localStorage.setItem("srm-install-dismissed", "1"); } catch {}
+    setInstallBanner(false); setInstallHint(false);
+  }
+  useEffect(() => {
+    const onPrompt = (e: Event) => { e.preventDefault(); setInstallPrompt(e as InstallPromptEvent); };
+    const onInstalled = () => { setInstalled(true); setInstallPrompt(null); setInstallBanner(false); };
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => { window.removeEventListener("beforeinstallprompt", onPrompt); window.removeEventListener("appinstalled", onInstalled); };
+  }, []);
+  async function installApp() {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const r = await installPrompt.userChoice;
+      if (r?.outcome === "accepted") { setInstallPrompt(null); setInstallBanner(false); }
+    } else setInstallHint(v => !v);
+  }
 
   useEffect(() => {
     setState(loadState());
@@ -234,14 +279,26 @@ export default function Home() {
             {state.versions.map(v => <option key={v.id} value={v.id}>{v.year} · {v.label}{v.isActive ? " (active)" : ""}</option>)}
           </select>
           <button className="border rounded-lg px-3 py-2" onClick={() => { const p = currentPrint(); printRoutine(p.title, p.scope); }}>Print / PDF</button>
+          {!installed && <button className="border rounded-lg px-3 py-2 no-print" onClick={installApp}>⬇ Install app</button>}
+          {installHint && <span className="no-print text-xs text-slate-500 max-w-[220px]">To install: on Android/Chrome tap ⋮ → “Install app”; on iPhone/iPad tap Share → “Add to Home Screen”.</span>}
           <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => { setCreateAutoStart(true); setView("create"); }}>Edit routine</button>
         </div>
       </header>
       <div className="print-only">
         <div style={{ fontSize: 20, fontWeight: 800 }}>{printTitle || `Routine Manager — ${active?.year} · ${active?.label}`}</div>
-        <div style={{ fontSize: 13, color: "#475569" }}>Printed {new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })} · Sun–Thu · Assembly 8:10</div>
+        <div style={{ fontSize: 13, color: "#475569" }}>Printed {formatDMY(new Date())} · Sun–Thu · Assembly 8:10</div>
       </div>
 
+      {installBanner && !installed && (
+        <div className="no-print md:hidden bg-green-800 text-white px-3 py-3 flex items-start gap-3">
+          <div className="flex-1 min-w-0">
+            <div className="font-bold text-sm">Install Routine Manager on your phone</div>
+            <div className="text-xs text-green-100 mt-0.5">{installPrompt ? "Get quick access — no need to open the browser each time." : isIOS ? "Tap Share, then \u201cAdd to Home Screen\u201d." : "Tap \u22ee in your browser, then \u201cInstall app\u201d."}</div>
+            {installPrompt && <button className="mt-2 bg-white text-green-800 rounded-lg px-3 py-1.5 text-sm font-bold" onClick={installApp}>Install app</button>}
+          </div>
+          <button aria-label="Dismiss install banner" className="text-xl px-1 leading-none shrink-0" onClick={dismissInstallBanner}>×</button>
+        </div>
+      )}
       <div className="flex flex-col md:flex-row">
         <aside className="no-print w-56 shrink-0 p-4 hidden md:block">
           {nav.map(g => (
@@ -641,14 +698,14 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
       s.proxyLog.push({ id: Math.max(0, ...s.proxyLog.map(e => e.id)) + 1, date: fDate, day: fDay, period: fPeriod, classId: fClass, subject: fSubject, absentTeacher: fAbsent, coverTeacher: fCover, note: fNote.trim() });
       return s;
     });
-    setSavedMsg(`Logged — ${fCover} covered ${displayClass(state.classes.find(c => c.id === fClass)?.name || "")} ${fSubject || ""} on ${new Date(fDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}.`);
+    setSavedMsg(`Logged — ${fCover} covered ${displayClass(state.classes.find(c => c.id === fClass)?.name || "")} ${fSubject || ""} on ${formatDMY(fDate)}.`);
     setShowForm(false);
   }
 
   // --- on-leave day: print + share JPG (same routine card as TeacherView) ---
   const leaveRef = useRef<HTMLDivElement>(null);
   const [sharingLeave, setSharingLeave] = useState(false);
-  const leaveTitle = selLeave ? `On leave — ${selLeave} — ${leaveDate} (${leaveDayIdx >= 0 ? DAYS[leaveDayIdx] : ""})` : "";
+  const leaveTitle = selLeave ? `On leave — ${selLeave} — ${formatWeekdayDMY(leaveDate)}` : "";
   async function shareLeaveJpg() {
     setSharingLeave(true);
     try { await downloadJpg(leaveRef.current, `On-leave-${slug(selLeave)}-${leaveDate}.jpg`); }
@@ -728,7 +785,7 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
           {showForm && (
             <div className="border rounded-xl p-4 mt-3 space-y-3">
               <div className="flex gap-2 flex-wrap">
-                <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={fDate} onChange={e => setFDate(e.target.value)} /></label>
+                <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={fDate} onChange={e => setFDate(e.target.value)} /> <span className="text-xs text-slate-500">{formatWeekdayDMY(fDate)}</span></label>
                 <label className="text-sm">Period <select className="border rounded-lg px-2 py-2 ml-1" value={fPeriod} onChange={e => setFPeriod(Number(e.target.value))}>{PERIODS.map(p => <option key={p.n} value={p.n}>{p.label} {p.time}</option>)}</select></label>
                 <label className="text-sm">Class <select className="border rounded-lg px-2 py-2 ml-1" value={fClass} onChange={e => setFClass(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select></label>
               </div>
@@ -766,7 +823,7 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
               {logEntries.map(e => (
                 <li key={e.id} className="border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2">
                   <span>
-                    <b>{new Date(e.date + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</b>{e.day >= 0 ? ` · ${DAYS[e.day]}` : ""} · P{e.period} · {displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} {e.subject ? `· ${e.subject}` : ""} — {e.absentTeacher ? `${e.absentTeacher} → ` : ""}<b>{e.coverTeacher}</b>{e.note ? ` · ${e.note}` : ""}
+                    <b>{formatDMY(e.date)}</b>{e.day >= 0 ? ` · ${DAYS[e.day]}` : ""} · P{e.period} · {displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} {e.subject ? `· ${e.subject}` : ""} — {e.absentTeacher ? `${e.absentTeacher} → ` : ""}<b>{e.coverTeacher}</b>{e.note ? ` · ${e.note}` : ""}
                   </span>
                   <button onClick={() => { if (confirmDelete === e.id) { update(s => { s.proxyLog = (s.proxyLog || []).filter(x => x.id !== e.id); return s; }); setConfirmDelete(0); } else setConfirmDelete(e.id); }} className="shrink-0 text-red-600 text-xs underline">{confirmDelete === e.id ? "Tap again to delete" : "×"}</button>
                 </li>
@@ -781,7 +838,7 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
           <p className="text-sm text-slate-500 mt-3 hide-on-leave-print">Mark a teacher on leave, then see their routine for that day with the teachers who could cover each period.</p>
           <div className="flex gap-2 flex-wrap mt-3 items-end hide-on-leave-print">
             <label className="text-sm">Teacher <select className="border rounded-lg px-2 py-2 ml-1" value={markTeacher} onChange={e => setMarkTeacher(e.target.value)}>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></label>
-            <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={markDate} onChange={e => setMarkDate(e.target.value)} /></label>
+            <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={markDate} onChange={e => setMarkDate(e.target.value)} /> <span className="text-xs text-slate-500">{formatWeekdayDMY(markDate)}</span></label>
             <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={markLeave}>Mark on leave</button>
           </div>
           {(state.teacherLeave || []).length > 0 && (
@@ -790,7 +847,7 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
               <ul className="mt-2 space-y-1">
                 {[...(state.teacherLeave || [])].sort((a, b) => b.date.localeCompare(a.date) || a.teacher.localeCompare(b.teacher)).map(l => (
                   <li key={l.id} className="border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2">
-                    <span>{l.teacher} — {new Date(l.date + "T12:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</span>
+                    <span>{l.teacher} — {formatWeekdayDMY(l.date)}</span>
                     <button className="shrink-0 text-red-600 underline text-xs" onClick={() => removeLeave(l.id)}>Remove</button>
                   </li>
                 ))}
@@ -798,7 +855,7 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
             </div>
           )}
           <div className="flex flex-wrap gap-3 items-center mt-5">
-            <h2 className="font-bold">Who can cover{selLeave ? ` — ${selLeave} · ${DAYS[leaveDayIdx] || ""} ${new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}` : ""}</h2>
+            <h2 className="font-bold">Who can cover{selLeave ? ` — ${selLeave} · ${formatWeekdayDMY(leaveDate)}` : ""}</h2>
             {selLeave && leaveDayIdx >= 0 && (
               <>
                 <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(leaveTitle)}>🖨 Print routine</button>
@@ -807,13 +864,13 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
             )}
           </div>
           <div className="flex gap-2 flex-wrap mt-2 items-center hide-on-leave-print">
-            <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={leaveDate} onChange={e => setLeaveDate(e.target.value)} /></label>
+            <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={leaveDate} onChange={e => setLeaveDate(e.target.value)} /> <span className="text-xs text-slate-500">{formatWeekdayDMY(leaveDate)}</span></label>
             {onLeaveToday.length ? onLeaveToday.map(t => <button key={t} onClick={() => setLeaveTeacher(t)} className={`px-3 py-1.5 rounded-full text-sm font-semibold border ${selLeave === t ? "bg-green-800 text-white border-green-800" : "bg-white"}`}>{t}</button>) : <span className="text-slate-500 text-sm">No teacher marked on leave on this date.</span>}
           </div>
           {selLeave && leaveDayIdx < 0 && <p className="text-sm text-slate-500 mt-3">Friday / Saturday — no school routine on this date.</p>}
           {selLeave && leaveDayIdx >= 0 && (
             <div ref={leaveRef} className="leave-daylist leave-colgrid mt-3">
-              <div className="font-bold text-sm mb-2">{selLeave} — {DAYS[leaveDayIdx]} {new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}</div>
+              <div className="font-bold text-sm mb-2">{selLeave} — {formatWeekdayDMY(leaveDate)}</div>
               {leaveEntries.length === 0 && <p className="text-sm text-slate-500">No periods for {selLeave} on {DAYS[leaveDayIdx]}.</p>}
               {leaveEntries.length > 0 && (
                 <div className="overflow-x-auto print-table">
@@ -831,7 +888,7 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
                       {PERIODS.slice(3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
                     </tr></thead>
                     <tbody><tr>
-                      <td className="rounded-lg px-2 py-3 text-sm font-semibold">{DAYS[leaveDayIdx]}<span className="block text-[10px] font-normal text-slate-500">{new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span></td>
+                      <td className="rounded-lg px-2 py-3 text-sm font-semibold">{DAYS[leaveDayIdx]}<span className="block text-[10px] font-normal text-slate-500">{formatDMY(leaveDate)}</span></td>
                       {PERIODS.slice(0, 3).map(p => leaveCell(p))}
                       <td className="rounded-lg text-center text-[10px] text-slate-500" style={{ background: "repeating-linear-gradient(45deg,#eef2ee,#eef2ee 6px,#e2e8e2 6px,#e2e8e2 12px)", writingMode: "vertical-rl" }}>TIFFIN 10:45-11:00</td>
                       {PERIODS.slice(3).map(p => leaveCell(p))}
