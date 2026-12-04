@@ -37,6 +37,15 @@ delete from teachers;
 delete from routine_versions;
 delete from classes where id not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17);
 
+-- STEP 1b — create the unique indexes BEFORE the inserts below.
+-- ON CONFLICT needs its matching index to already exist; creating the
+-- index in Step 3, after the inserts, is too late — the run fails with
+-- ERROR 42P10. The tables are empty after Step 1, so this always succeeds.
+create unique index if not exists uq_entries_slot
+  on routine_entries (version_id, class_id, day, period);
+create unique index if not exists uq_mapping_class_subject
+  on class_subject_mapping (class_id, subject);
+
 -- STEP 2 — reload the sheet's routine (seed.sql, 2026 Version 1)
 -- Seed data: Routine Manager 2026, Version 1 (490 routine entries)
 INSERT INTO routine_versions (id, year, label, is_active) VALUES (1, 2026, 'Version 1', true) ON CONFLICT (id) DO NOTHING;
