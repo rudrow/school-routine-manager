@@ -656,6 +656,35 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
     setSharingLeave(false);
   }
 
+  // --- on-leave day as a column grid: one cell per period, cover names inside ---
+  function leaveCell(p: { n: number; label: string; time: string }) {
+    const e = leaveEntries.find(x => x.period === p.n);
+    if (!e) return <td key={p.n}><div className="w-full rounded-xl border border-dashed border-slate-300 text-slate-400 text-xs flex items-center justify-center" style={{ minHeight: 96 }}>Free</div></td>;
+    const cands = coverCandidates(state, leaveDayIdx, e.period, e.subject, leaveDate);
+    const col = colorFor(e.subject);
+    return (
+      <td key={p.n}>
+        <div className="rounded-xl px-2 py-2" style={{ background: col.bg, borderLeft: `4px solid ${col.bar}`, minHeight: 96 }}>
+          <div className="font-semibold text-xs">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")}</div>
+          <div className="font-semibold text-sm">{e.subject}</div>
+          {cands.best.length > 0 && (
+            <div className="mt-1">
+              <div className="text-[11px] font-bold text-green-800">May cover — Best:</div>
+              <div className="flex flex-wrap gap-1 mt-0.5">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="bg-green-100 rounded-full px-2 py-0.5 text-[11px] font-semibold hover:bg-green-200 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.best.join(", ")}</span></div>
+            </div>
+          )}
+          {cands.others.length > 0 && (
+            <div className="mt-1">
+              <div className="text-[11px] font-semibold text-slate-600">Also free:</div>
+              <div className="flex flex-wrap gap-1 mt-0.5">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="border rounded-full px-2 py-0.5 text-[11px] hover:bg-slate-50 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.others.join(", ")}</span></div>
+            </div>
+          )}
+          {cands.best.length === 0 && cands.others.length === 0 && <p className="text-[11px] text-slate-500 mt-1">No teacher free</p>}
+        </div>
+      </td>
+    );
+  }
+
   return (
     <div className="bg-white rounded-2xl p-5">
       <h1 className="text-2xl font-bold">Free teachers &amp; proxy</h1>
@@ -783,36 +812,27 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
           </div>
           {selLeave && leaveDayIdx < 0 && <p className="text-sm text-slate-500 mt-3">Friday / Saturday — no school routine on this date.</p>}
           {selLeave && leaveDayIdx >= 0 && (
-            <div ref={leaveRef} className="leave-daylist mt-3 space-y-2">
-              <div className="font-bold text-sm">{selLeave} — {DAYS[leaveDayIdx]} {new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}</div>
+            <div ref={leaveRef} className="leave-daylist leave-colgrid mt-3">
+              <div className="font-bold text-sm mb-2">{selLeave} — {DAYS[leaveDayIdx]} {new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}</div>
               {leaveEntries.length === 0 && <p className="text-sm text-slate-500">No periods for {selLeave} on {DAYS[leaveDayIdx]}.</p>}
-              {leaveEntries.map(e => {
-                const cands = coverCandidates(state, leaveDayIdx, e.period, e.subject, leaveDate);
-                const p = PERIODS.find(x => x.n === e.period) || PERIODS[0];
-                const col = colorFor(e.subject);
-                return (
-                  <div key={e.id} className="flex items-start gap-3 rounded-xl px-3 py-2.5" style={{ background: col.bg, borderLeft: `4px solid ${col.bar}` }}>
-                    <span className="w-12 shrink-0 font-bold text-sm">{p.label}<span className="block text-[10px] font-normal text-slate-500">{p.time}</span></span>
-                    <div className="flex-1 min-w-0">
-                      <div className="font-semibold text-sm">{e.subject}</div>
-                      <div className="text-xs text-slate-600">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")}{e.room ? ` · ${e.room}` : ""}</div>
-                      {cands.best.length > 0 && (
-                        <div className="mt-2">
-                          <div className="text-xs font-bold text-green-800">May cover — Best (teaches {e.subject}):</div>
-                          <div className="flex flex-wrap gap-2 mt-1">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold hover:bg-green-200 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-sm">{cands.best.join(", ")}</span></div>
-                        </div>
-                      )}
-                      {cands.others.length > 0 && (
-                        <div className="mt-2">
-                          <div className="text-xs font-semibold text-slate-600">May cover — Also free:</div>
-                          <div className="flex flex-wrap gap-2 mt-1">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="border rounded-full px-3 py-1 text-sm hover:bg-slate-50 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-sm">{cands.others.join(", ")}</span></div>
-                        </div>
-                      )}
-                      {cands.best.length === 0 && cands.others.length === 0 && <p className="text-sm text-slate-500 mt-1">No teacher free in this period.</p>}
-                    </div>
-                  </div>
-                );
-              })}
+              {leaveEntries.length > 0 && (
+                <div className="overflow-x-auto print-table">
+                  <table className="w-full min-w-[760px] border-separate" style={{ borderSpacing: 6 }}>
+                    <thead><tr>
+                      <th className="text-left text-xs text-slate-500 w-14">Day</th>
+                      {PERIODS.slice(0, 3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
+                      <th className="text-left text-xs text-slate-400 w-10">Tiffin<br /><span className="font-normal">10:45-11:00</span></th>
+                      {PERIODS.slice(3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
+                    </tr></thead>
+                    <tbody><tr>
+                      <td className="rounded-lg px-2 py-3 text-sm font-semibold">{DAYS[leaveDayIdx]}<span className="block text-[10px] font-normal text-slate-500">{new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span></td>
+                      {PERIODS.slice(0, 3).map(p => leaveCell(p))}
+                      <td className="rounded-lg text-center text-[10px] text-slate-500" style={{ background: "repeating-linear-gradient(45deg,#eef2ee,#eef2ee 6px,#e2e8e2 6px,#e2e8e2 12px)", writingMode: "vertical-rl" }}>TIFFIN 10:45-11:00</td>
+                      {PERIODS.slice(3).map(p => leaveCell(p))}
+                    </tr></tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
         </div>

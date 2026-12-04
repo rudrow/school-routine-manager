@@ -19,6 +19,8 @@ html,body{background:#f4f6f3}
   table td>div>div{font-size:10px !important}
   section, .bg-white{break-inside:avoid}
   .leave-daylist>div{break-inside:avoid}
+  .leave-colgrid{break-inside:avoid}
+  .leave-colgrid table td>div{break-inside:avoid}
   .whole-class-print{break-after:page}
   .whole-class-print:last-child{break-after:auto}
 }
