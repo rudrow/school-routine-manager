@@ -6,6 +6,10 @@ html,body{background:#f4f6f3}
    <colgroup> in page.tsx; cover names wrap inside their cell. */
 .leave-colgrid-table{table-layout:fixed; width:100%}
 .leave-colgrid-table th, .leave-colgrid-table td{overflow-wrap:break-word; word-break:break-word; min-width:0; vertical-align:top}
+/* Tiffin header in the leave grid: vertical text like the Tiffin body cell,
+   so "Tiffin" never breaks character-by-character in the 30px column.
+   The time is dropped here — the body cell already reads "TIFFIN 10:45-11:00". */
+.leave-colgrid-table th.leave-tiffin-th{writing-mode:vertical-rl; white-space:nowrap; word-break:normal; overflow-wrap:normal; text-align:center; vertical-align:middle; padding:6px 0}
 .leave-cover-btn{white-space:normal; text-align:left; line-height:1.25; max-width:100%; overflow-wrap:break-word}
 @page { size: A4 landscape; margin: 10mm; }
 @media print {
@@ -30,6 +34,7 @@ html,body{background:#f4f6f3}
   /* Equal period columns in the on-leave grid, on screen and in print. */
   .leave-colgrid-table{table-layout:fixed !important; width:100% !important}
   .leave-colgrid-table th, .leave-colgrid-table td{overflow-wrap:break-word; word-break:break-word; min-width:0; vertical-align:top}
+  .leave-colgrid-table th.leave-tiffin-th{writing-mode:vertical-rl !important; white-space:nowrap !important; word-break:normal !important; overflow-wrap:normal !important; text-align:center; vertical-align:middle; padding:6px 0 !important}
   .leave-colgrid-table th>div{white-space:normal}
   .leave-cover-btn{white-space:normal; text-align:left; line-height:1.25; max-width:100%; overflow-wrap:break-word}
   .whole-class-print{break-after:page}

@@ -827,7 +827,7 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
                     <thead><tr>
                       <th className="text-left text-xs text-slate-500">Day</th>
                       {PERIODS.slice(0, 3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
-                      <th className="text-left text-xs text-slate-400">Tiffin<br /><span className="font-normal">10:45-11:00</span></th>
+                      <th className="leave-tiffin-th text-xs text-slate-400">Tiffin</th>
                       {PERIODS.slice(3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
                     </tr></thead>
                     <tbody><tr>
