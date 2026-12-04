@@ -47,6 +47,27 @@ export const RULES_DEFAULT: { id: string; label: string }[] = [
   { id: "tiffin-fixed", label: "Tiffin stays 10:45-11:00, between P3 and P4" },
 ];
 
+/** Remove duplicate entries for the same class + day + period (same slot).
+ *  Keeps the lowest id per slot. Supabase has no unique constraint on the
+ *  slot, so running seed.sql twice used to double every period in the app. */
+export function dedupeEntries(entries: Entry[]): Entry[] {
+  const seen = new Set<string>();
+  return [...entries].sort((a, b) => a.id - b.id).filter(e => {
+    const k = `${e.versionId}|${e.classId}|${e.day}|${e.period}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** Dedupe a whole state: entries by slot, classes by id, teachers by name. */
+export function dedupeState(s: State): State {
+  const classes: ClassRow[] = [];
+  const seenClasses = new Set<number>();
+  for (const c of s.classes) if (!seenClasses.has(c.id)) { seenClasses.add(c.id); classes.push(c); }
+  return { ...s, classes, teachers: [...new Set(s.teachers)], entries: dedupeEntries(s.entries) };
+}
+
 export function seedState(): State {
   return {
     classes: SEED_CLASSES.map(c => ({ ...c })),
@@ -169,13 +190,17 @@ export function health(s: State) {
     const ps = entriesForVersion(s).filter(e => e.teacher === t && e.day === d).map(e => e.period).sort((a, b) => a - b);
     let run = 1; for (let i = 1; i < ps.length; i++) { if (ps[i] === ps[i - 1] + 1) { run++; if (run === 4) longRuns++; } else run = 1; }
   }
+  // Weighted so the score means something: a double-booking is the worst
+  // problem (10 points each), a subject twice in a day is the least (0.25).
+  // On the clean 2026 data this gives 62 / 100 (grade C): no clashes, but
+  // 100 unstaffed periods and 10 classes still need a form teacher.
   const deductions = [
-    { label: "Double-bookings", count: clashes.length, detail: clashes.map(g => `${g.teacher} · ${DAYS[g.day]} P${g.period}`).join("; ") || "None", points: clashes.length * 10 },
-    { label: "Unassigned periods", count: unassigned, detail: "No teacher set", points: Math.min(50, Math.round(unassigned * 0.5)) },
-    { label: "Same-day repeats", count: repeats.length, detail: "Subject twice in a day", points: repeats.length * 2 },
-    { label: "Classes with no form teacher", count: noForm, detail: "No form teacher", points: noForm * 2 },
-    { label: "Room clashes", count: roomC, detail: roomC ? "Same room, same period" : "None", points: roomC * 5 },
-    { label: "Long teacher runs (4+ in a row)", count: longRuns, detail: "4+ consecutive periods", points: Math.min(10, longRuns) },
+    { label: "Double-bookings", count: clashes.length, detail: clashes.map(g => `${g.teacher} · ${DAYS[g.day]} P${g.period}`).join("; ") || "None", points: Math.min(60, clashes.length * 10) },
+    { label: "Unassigned periods", count: unassigned, detail: "No teacher set", points: Math.min(20, Math.round(unassigned * 0.2)) },
+    { label: "Same-day repeats", count: repeats.length, detail: "Subject twice in a day", points: Math.min(5, Math.round(repeats.length * 0.25)) },
+    { label: "Classes with no form teacher", count: noForm, detail: "No form teacher", points: Math.min(10, noForm * 1) },
+    { label: "Room clashes", count: roomC, detail: roomC ? "Same room, same period" : "None", points: Math.min(15, roomC * 5) },
+    { label: "Long teacher runs (4+ in a row)", count: longRuns, detail: "4+ consecutive periods", points: Math.min(5, Math.round(longRuns * 0.25)) },
   ];
   const score = Math.max(0, 100 - deductions.reduce((a, d) => a + d.points, 0));
   const grade = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 45 ? "D" : "F";

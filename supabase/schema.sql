@@ -40,6 +40,9 @@ create table if not exists routine_entries (
 );
 create index if not exists idx_entries_version on routine_entries(version_id);
 create index if not exists idx_entries_slot on routine_entries(day, period, teacher_name);
+-- One period per class per slot. Without this, running seed.sql twice
+-- inserted every period a second time and the app counted everything twice.
+create unique index if not exists uq_entries_slot on routine_entries(version_id, class_id, day, period);
 create table if not exists class_subject_mapping (
   class_id bigint not null references classes(id) on delete cascade,
   subject text not null,

@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { DAYS, PERIODS } from "../lib/seed";
 import {
-  seedState,
+  seedState, dedupeState,
   State, Entry, MappingRow, RuleMode, clashGroups, colorFor, displayClass, entriesForVersion,
   entryAt, freeTeachers, busyTeachers, gradeOf, health, isBvEvPair, isMerged, isOverlapAllowed,
   maxWeeklyFor, roomClashes, sameDayRepeats, subjectTotal, swapSuggestions, weeklySubjectCounts,
@@ -18,7 +18,8 @@ type View = "class" | "teacher" | "subject" | "room" | "whole" | "proxy" | "form
 function loadState(): State {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) { const s = JSON.parse(raw); if (s && s.entries && s.classes) return s; }
+    // Browsers that saved the doubled state before the fix get cleaned here.
+    if (raw) { const s = JSON.parse(raw); if (s && s.entries && s.classes) return dedupeState(s); }
   } catch {}
   return seedState();
 }
@@ -27,6 +28,11 @@ export default function Home() {
   const [state, setState] = useState<State>(() => seedState());
   const [hydrated, setHydrated] = useState(false);
   const [view, setView] = useState<View>("class");
+  const [createAutoStart, setCreateAutoStart] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  // Go to a view. Sidebar "Create routine" shows the start screen; the
+  // header "Edit routine" button opens the current routine directly.
+  function goView(v: View) { if (v === "create") setCreateAutoStart(false); setMoreOpen(false); setView(v); }
   const [selClass, setSelClass] = useState(1);
   const [selTeacher, setSelTeacher] = useState("Setara");
   const [selSubject, setSelSubject] = useState("Bangla");
@@ -49,7 +55,10 @@ export default function Home() {
             if (r.versions?.length) { s.versions = r.versions.map((v: { id: number; year: number; label: string; is_active?: boolean }) => ({ id: v.id, year: v.year, label: v.label, isActive: !!v.is_active })); s.activeVersionId = s.versions.find(v => v.isActive)?.id || s.versions[0].id; }
             s.entries = r.entries.map((e: { id?: number; version_id: number; class_id: number; day: string; period: number; subject: string; teacher_name?: string; room?: string }, i: number) => ({ id: e.id || i + 1, versionId: e.version_id, classId: e.class_id, day: dayIdx(e.day), period: e.period, subject: e.subject, teacher: e.teacher_name || "", room: e.room || "" }));
             if (r.mapping?.length) s.mapping = r.mapping.map((m: { class_id: number; subject: string; teacher?: string; periods_per_week?: number; max_weekly?: number }) => ({ classId: m.class_id, subject: m.subject, teacher: m.teacher || "", periodsPerWeek: m.periods_per_week || 0, maxWeekly: m.max_weekly || 0 }));
-            return s;
+            // The Supabase table can hold each slot twice (seed.sql ran twice
+            // with no unique constraint). Drop the copies so nothing counts twice.
+            const clean = dedupeState(s);
+            return clean;
           });
           setSbStatus("Supabase: connected — data loaded from Supabase");
         } else setSbStatus("Supabase: configured, using local data (check tables)");
@@ -75,7 +84,8 @@ export default function Home() {
   };
 
   // ---------- shared grid ----------
-  function Grid({ rows, editable, onCell }: { rows: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }[][]; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void }) {
+  // schoolOver: this class finishes at 12:30, so P6/P7 are "School over", not "Free".
+  function Grid({ rows, editable, onCell, schoolOver }: { rows: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }[][]; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void; schoolOver?: boolean }) {
     return (
       <div className="overflow-x-auto">
         <table className="w-full min-w-[760px] border-separate" style={{ borderSpacing: 6 }}>
@@ -88,18 +98,19 @@ export default function Home() {
           <tbody>{rows.map((row, di) => (
             <tr key={di}>
               <td className={`rounded-lg px-2 py-3 text-sm font-semibold ${di === todayIdx ? "bg-green-800 text-white" : ""}`}>{DAYS[di]} {di === todayIdx ? <span className="block text-[10px] font-normal">Today</span> : ""}</td>
-              {row.slice(0, 3).map(c => <Cell key={c.period} c={c} editable={editable} onCell={onCell} />)}
+              {row.slice(0, 3).map(c => <Cell key={c.period} c={c} editable={editable} onCell={onCell} schoolOver={schoolOver} />)}
               <td className="rounded-lg text-center text-[10px] text-slate-500" style={{ background: "repeating-linear-gradient(45deg,#eef2ee,#eef2ee 6px,#e2e8e2 6px,#e2e8e2 12px)", writingMode: "vertical-rl" }}>TIFFIN 10:45-11:00</td>
-              {row.slice(3).map(c => <Cell key={c.period} c={c} editable={editable} onCell={onCell} />)}
+              {row.slice(3).map(c => <Cell key={c.period} c={c} editable={editable} onCell={onCell} schoolOver={schoolOver} />)}
             </tr>
           ))}</tbody>
         </table>
       </div>
     );
   }
-  function Cell({ c, editable, onCell }: { c: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void }) {
+  function Cell({ c, editable, onCell, schoolOver }: { c: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void; schoolOver?: boolean }) {
     const e = c.entry;
     if (!e || !e.subject) {
+      if (schoolOver && c.period >= 6) return <td><div className="w-full h-[62px] rounded-xl bg-slate-100 text-slate-400 text-xs flex items-center justify-center">School over</div></td>;
       return <td><button disabled={!editable} onClick={() => onCell?.(c.day, c.period, e)} className="w-full h-[62px] rounded-xl border border-dashed border-slate-300 text-slate-400 text-xs">{editable ? "+ Add" : "—"}</button></td>;
     }
     const col = colorFor(e.subject);
@@ -141,6 +152,8 @@ export default function Home() {
   const clsEntries = entries.filter(e => e.classId === cls.id);
   const clsCounts = weeklySubjectCounts(state, cls.id);
   const freeSlots = 35 - clsEntries.length;
+  // Junior classes (One, Two, Nine) have no P6/P7 all week — school ends 12:30.
+  const clsSchoolOver = !entries.some(e => e.classId === cls.id && (e.period === 6 || e.period === 7) && e.subject);
 
   // ---------- printing: old top-bar button prints the current view;
   // new per-view "Print routine" buttons print just that routine ----------
@@ -199,7 +212,7 @@ export default function Home() {
             {state.versions.map(v => <option key={v.id} value={v.id}>{v.year} · {v.label}{v.isActive ? " (active)" : ""}</option>)}
           </select>
           <button className="border rounded-lg px-3 py-2" onClick={() => { const p = currentPrint(); printRoutine(p.title, p.scope); }}>Print / PDF</button>
-          <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => setView("create")}>Edit routine</button>
+          <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => { setCreateAutoStart(true); setView("create"); }}>Edit routine</button>
         </div>
       </header>
       <div className="print-only">
@@ -213,18 +226,14 @@ export default function Home() {
             <div key={g.group} className="mb-5">
               <div className="text-[11px] tracking-wider text-slate-400 font-semibold mb-2">{g.group}</div>
               {g.items.map(it => (
-                <button key={it.id} onClick={() => setView(it.id)} className={`w-full text-left px-3 py-2 rounded-lg mb-1 flex justify-between ${view === it.id ? "bg-green-100 font-semibold text-green-900" : "hover:bg-slate-100"}`}>
+                <button key={it.id} onClick={() => goView(it.id)} className={`w-full text-left px-3 py-2 rounded-lg mb-1 flex justify-between ${view === it.id ? "bg-green-100 font-semibold text-green-900" : "hover:bg-slate-100"}`}>
                   <span>{it.label}</span>{it.badge && <span className="bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{it.badge}</span>}
                 </button>
               ))}
             </div>
           ))}
         </aside>
-        <div className="no-print md:hidden flex gap-2 overflow-x-auto p-3 w-full">
-          {nav.flatMap(g => g.items).map(it => <button key={it.id} onClick={() => setView(it.id)} className={`shrink-0 px-3 py-1.5 rounded-full border ${view === it.id ? "bg-green-800 text-white" : "bg-white"}`}>{it.label}</button>)}
-        </div>
-
-        <main className="flex-1 p-3 sm:p-4 max-w-6xl min-w-0">
+        <main className="flex-1 p-3 pb-24 sm:p-4 md:pb-4 max-w-6xl min-w-0">
           {view === "class" && (
             <div>
               <section className="bg-white rounded-2xl p-5 mb-4 flex flex-wrap gap-4 items-center hide-on-class-print">
@@ -249,13 +258,11 @@ export default function Home() {
                   <span className="text-slate-500 text-sm no-print">{clsEntries.length} periods · {freeSlots} free slots · ends {clsEntries.length <= 25 ? "12:30" : clsEntries.length <= 30 ? "1:15" : "2:00"}</span>
                   <button className="border rounded-lg px-3 py-2 no-print" onClick={() => printRoutine(`Class ${displayClass(cls.name)} routine — ${active?.year} · ${active?.label}`, "class")}>🖨 Print routine</button>
                   <span className="ml-auto bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-sm">{cls.formTeacher ? `Form teacher: ${cls.formTeacher}` : `No form teacher for ${displayClass(cls.name)}`}
-                    <select className="ml-2 border rounded px-1 py-1 bg-white no-print" value={cls.formTeacher} onChange={e => update(s => { const c = s.classes.find(x => x.id === cls.id); if (c) c.formTeacher = e.target.value; return s; })}>
-                      <option value="">Assign…</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}
-                    </select></span>
+                    <button className="ml-2 underline text-green-800 no-print" onClick={() => goView("manage")}>Assign in Manage →</button></span>
                 </div>
-                <p className="text-xs text-slate-400 mb-2 no-print">View only — change periods in Create routine.</p>
-                <div className="hidden md:block print-table"><Grid rows={classRows(cls.id)} /></div>
-                <DayList cells={classRows(cls.id)} />
+                <p className="text-xs text-slate-400 mb-2 no-print">Tap a period to edit it — or use Create routine for bulk changes.</p>
+                <div className="hidden md:block print-table"><Grid rows={classRows(cls.id)} schoolOver={clsSchoolOver} /></div>
+                <DayList cells={classRows(cls.id)} schoolOver={clsSchoolOver} onEdit={(d, p) => openEditor(cls.id, d, p)} onDelete={(d, p) => setEntry(cls.id, d, p, "", "", "")} />
                 <div className="mt-3 flex flex-wrap gap-2 text-sm"><span className="font-semibold">Periods / week</span>
                   {clsCounts.map(c => <span key={c.subject} className="rounded-full px-3 py-1" style={{ background: colorFor(c.subject).bg }}><span style={{ color: colorFor(c.subject).bar }}>●</span> {c.subject} {c.count}</span>)}
                   <span className="rounded-full px-3 py-1 bg-slate-100">No class {freeSlots}</span>
@@ -264,7 +271,7 @@ export default function Home() {
             </div>
           )}
 
-          {view === "teacher" && <TeacherView state={state} sel={selTeacher} setSel={setSelTeacher} onPrint={(title: string) => printRoutine(title, "teacher")} />}
+          {view === "teacher" && <TeacherView state={state} sel={selTeacher} setSel={setSelTeacher} onPrint={(title: string) => printRoutine(title, "teacher")} openEditor={openEditor} setEntry={setEntry} />}
           {view === "subject" && <SubjectView state={state} sel={selSubject} setSel={setSelSubject} />}
           {view === "room" && <RoomView state={state} sel={selRoom} setSel={setSelRoom} />}
           {view === "whole" && (
@@ -274,20 +281,54 @@ export default function Home() {
               {state.classes.map(c => (
                 <div key={c.id} className="mb-6 break-inside-avoid">
                   <h2 className="font-bold text-lg mb-2">Class {displayClass(c.name)}{c.formTeacher ? ` · Form teacher ${c.formTeacher}` : ""}</h2>
-                  <Grid rows={classRows(c.id)} />
+                  <Grid rows={classRows(c.id)} schoolOver={!entries.some(e => e.classId === c.id && (e.period === 6 || e.period === 7) && e.subject)} />
                 </div>
               ))}
             </div>
           )}
           {view === "proxy" && <ProxyView state={state} />}
           {view === "form" && <FormView state={state} setView={setView} />}
-          {view === "principal" && <PrincipalView state={state} update={update} setView={setView} />}
+          {view === "principal" && <PrincipalView state={state} update={update} setView={(v) => { if (v === "create") setCreateAutoStart(true); setView(v); }} />}
           {view === "coordinator" && <CoordinatorView state={state} />}
-          {view === "create" && <CreateView state={state} update={update} setEntry={setEntry} openEditor={openEditor} dragMsg={dragMsg} setDragMsg={setDragMsg} moveEntry={moveEntry} classRows={classRows} />}
+          {view === "create" && <CreateView state={state} update={update} setEntry={setEntry} openEditor={openEditor} dragMsg={dragMsg} setDragMsg={setDragMsg} moveEntry={moveEntry} classRows={classRows} startOpen={createAutoStart} />}
           {view === "reports" && <ReportsView state={state} update={update} />}
           {view === "manage" && <ManageView state={state} update={update} />}
         </main>
       </div>
+
+      {/* Mobile bottom bar: 4 main views + More. Replaces the sideways-scrolling tabs. */}
+      <nav className="no-print md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t flex shadow-[0_-2px_10px_rgba(0,0,0,0.06)]">
+        {([
+          { id: "class" as View, label: "Class", icon: "📅" },
+          { id: "teacher" as View, label: "Teacher", icon: "👤" },
+          { id: "proxy" as View, label: "Free", icon: "🔄" },
+          { id: "create" as View, label: "Edit", icon: "✏️" },
+        ]).map(b => (
+          <button key={b.id} onClick={() => { if (b.id === "create") setCreateAutoStart(true); setMoreOpen(false); setView(b.id); }} className={`flex-1 py-2.5 text-center ${view === b.id ? "text-green-800 font-bold" : "text-slate-500"}`}>
+            <span className="block text-lg leading-none">{b.icon}</span><span className="block text-[11px] mt-1">{b.label}</span>
+          </button>
+        ))}
+        <button onClick={() => setMoreOpen(true)} className="flex-1 py-2.5 text-center text-slate-500">
+          <span className="block text-lg leading-none">☰</span><span className="block text-[11px] mt-1">More</span>
+        </button>
+      </nav>
+      {moreOpen && (
+        <div className="no-print md:hidden fixed inset-0 z-40 bg-black/40" onClick={() => setMoreOpen(false)}>
+          <div className="absolute bottom-0 left-0 right-0 bg-white rounded-t-2xl p-4 max-h-[70vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center mb-2"><h2 className="font-bold text-lg">All views</h2><button onClick={() => setMoreOpen(false)} className="text-xl px-2">×</button></div>
+            {nav.map(g => (
+              <div key={g.group} className="mb-3">
+                <div className="text-[11px] tracking-wider text-slate-400 font-semibold mb-1">{g.group}</div>
+                {g.items.map(it => (
+                  <button key={it.id} onClick={() => goView(it.id)} className={`w-full text-left px-3 py-2.5 rounded-lg mb-1 flex justify-between ${view === it.id ? "bg-green-100 font-semibold text-green-900" : "hover:bg-slate-100"}`}>
+                    <span>{it.label}</span>{it.badge && <span className="bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{it.badge}</span>}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {editing && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end md:items-center justify-center p-3" onClick={closeEditor}>
@@ -344,10 +385,12 @@ function Stat({ dot, title, sub }: { dot: string; title: string; sub: string }) 
 }
 
 /* ---------- mobile day list: one day at a time, no sideways scroll ---------- */
-function DayList({ cells, onEdit, onDelete }: {
+function DayList({ cells, onEdit, onDelete, allowAdd = true, schoolOver }: {
   cells: { day: number; period: number; entry?: Entry; clash?: boolean; merged?: boolean }[][];
   onEdit?: (day: number, period: number) => void;
   onDelete?: (day: number, period: number) => void;
+  allowAdd?: boolean;
+  schoolOver?: boolean;
 }) {
   const [day, setDay] = useState(todayIdx);
   const rows = cells[day] || [];
@@ -362,26 +405,35 @@ function DayList({ cells, onEdit, onDelete }: {
         {rows.map((c, idx) => (
           <div key={c.period}>
             {idx === 3 && <div className="text-center text-[11px] font-semibold tracking-wide text-slate-400 py-1">— TIFFIN 10:45–11:00 —</div>}
-            <DayRow c={c} day={day} onEdit={onEdit} onDelete={onDelete} />
+            <DayRow c={c} day={day} onEdit={onEdit} onDelete={onDelete} allowAdd={allowAdd} schoolOver={schoolOver} />
           </div>
         ))}
       </div>
     </div>
   );
 }
-function DayRow({ c, day, onEdit, onDelete }: {
+function DayRow({ c, day, onEdit, onDelete, allowAdd = true, schoolOver }: {
   c: { day: number; period: number; entry?: Entry; clash?: boolean; merged?: boolean };
-  day: number; onEdit?: (day: number, period: number) => void; onDelete?: (day: number, period: number) => void;
+  day: number; onEdit?: (day: number, period: number) => void; onDelete?: (day: number, period: number) => void; allowAdd?: boolean; schoolOver?: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
   const e = c.entry;
   const p = PERIODS.find(x => x.n === c.period) || PERIODS[0];
   const editable = !!onEdit;
   if (!e || !e.subject) {
+    const canAdd = editable && allowAdd;
+    if (schoolOver && c.period >= 6) {
+      return (
+        <div className="w-full flex items-center gap-3 rounded-xl bg-slate-100 px-3 py-2.5">
+          <span className="w-12 shrink-0 font-bold text-sm">{p.label}<span className="block text-[10px] font-normal text-slate-400">{p.time}</span></span>
+          <span className="text-slate-400 text-sm">School over</span>
+        </div>
+      );
+    }
     return (
-      <button disabled={!editable} onClick={() => onEdit?.(day, c.period)} className="w-full flex items-center gap-3 rounded-xl border border-dashed border-slate-300 px-3 py-2.5 text-left disabled:opacity-70">
+      <button disabled={!canAdd} onClick={() => onEdit?.(day, c.period)} className="w-full flex items-center gap-3 rounded-xl border border-dashed border-slate-300 px-3 py-2.5 text-left disabled:opacity-70">
         <span className="w-12 shrink-0 font-bold text-sm">{p.label}<span className="block text-[10px] font-normal text-slate-400">{p.time}</span></span>
-        <span className="text-slate-400 text-sm">{editable ? "+ Add period" : "Free"}</span>
+        <span className="text-slate-400 text-sm">{canAdd ? "+ Add period" : "Free"}</span>
       </button>
     );
   }
@@ -406,7 +458,7 @@ function DayRow({ c, day, onEdit, onDelete }: {
 }
 
 /* ---------- sub-views ---------- */
-function TeacherView({ state, sel, setSel, onPrint }: { state: State; sel: string; setSel: (s: string) => void; onPrint: (title: string) => void }) {
+function TeacherView({ state, sel, setSel, onPrint, openEditor, setEntry }: { state: State; sel: string; setSel: (s: string) => void; onPrint: (title: string) => void; openEditor: (c: number, d: number, p: number) => void; setEntry: (c: number, d: number, p: number, s: string, t: string, r: string) => void }) {
   const es = entriesForVersion(state).filter(e => e.teacher === sel);
   const free = 35 - new Set(es.map(e => `${e.day}|${e.period}`)).size;
   const ver = state.versions.find(v => v.id === state.activeVersionId) || state.versions[0];
@@ -418,7 +470,7 @@ function TeacherView({ state, sel, setSel, onPrint }: { state: State; sel: strin
         <span className="text-slate-500 text-sm no-print">{es.length} periods / week · {free} free slots</span>
         <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(`Teacher routine — ${sel} — ${ver?.year} · ${ver?.label}`)}>🖨 Print routine</button></div>
       <p className="text-sm text-slate-500 mt-1">Subjects: {(state.teacherSubjects.find(t => t.teacher === sel)?.subjects || []).join(", ") || "—"}</p>
-      <DayList cells={cells} />
+      <DayList cells={cells} allowAdd={false} onEdit={(d, p) => { const e = es.find(x => x.day === d && x.period === p); if (e) openEditor(e.classId, d, p); }} onDelete={(d, p) => { const e = es.find(x => x.day === d && x.period === p); if (e) setEntry(e.classId, d, p, "", "", ""); }} />
       <div className="overflow-x-auto mt-3 hidden md:block print-table"><table className="w-full min-w-[700px] border-separate" style={{ borderSpacing: 6 }}>
         <thead><tr><th className="text-left text-xs">Day</th>{PERIODS.map(p => <th key={p.n} className="text-left text-xs">{p.label}<div className="text-slate-400 font-normal">{p.time}</div></th>)}</tr></thead>
         <tbody>{DAYS.map((d, di) => <tr key={d}><td className="font-semibold text-sm">{d}</td>{PERIODS.map(p => {
@@ -604,13 +656,16 @@ function autoCreate(state: State, opts: { formP1: boolean; sameSlot: boolean; bv
   return { entries: placed, unplaced, merged };
 }
 
-function CreateView({ state, update, setEntry, openEditor, dragMsg, setDragMsg, moveEntry, classRows }: {
+function CreateView({ state, update, setEntry, openEditor, dragMsg, setDragMsg, moveEntry, classRows, startOpen }: {
   state: State; update: (fn: (s: State) => State) => void; setEntry: (c: number, d: number, p: number, s: string, t: string, r: string) => void;
   openEditor: (c: number, d: number, p: number) => void; dragMsg: string; setDragMsg: (s: string) => void;
   moveEntry: (e: Entry, d: number, p: number) => void;
   classRows: (classId: number) => { day: number; period: number; entry?: Entry; clash?: boolean; merged?: boolean }[][];
+  startOpen?: boolean;
 }) {
-  const [started, setStarted] = useState(false);
+  // startOpen: the header "Edit routine" button opens the current routine
+  // for editing straight away, instead of the "Create new" start screen.
+  const [started, setStarted] = useState(!!startOpen);
   const [mode, setMode] = useState<"manual" | "auto">("manual");
   const [clsId, setClsId] = useState(1);
   const [mapClass, setMapClass] = useState(1);
