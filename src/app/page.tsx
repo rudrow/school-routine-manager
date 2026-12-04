@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DAYS, PERIODS, SUBJECTS } from "../lib/seed";
 import {
   seedState, dedupeState,
@@ -10,6 +10,18 @@ import {
 import { supabaseConfigured, loadFromSupabase } from "../lib/supabase";
 
 const LS_KEY = "srm-state-v1";
+/** Download a routine card as a JPG (Share JPG). Uses html-to-image on the
+ *  visible routine element, white background, 2x for sharp text. */
+async function downloadJpg(el: HTMLElement | null, filename: string) {
+  if (!el) return;
+  const { toJpeg } = await import("html-to-image");
+  const dataUrl = await toJpeg(el, { quality: 0.92, pixelRatio: 2, backgroundColor: "#ffffff" });
+  const a = document.createElement("a");
+  a.download = filename;
+  a.href = dataUrl;
+  a.click();
+}
+const slug = (s: string) => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const TODAY = ["Sun", "Mon", "Tue", "Wed", "Thu"].indexOf(new Date().toLocaleDateString("en-GB", { weekday: "short" }));
 const todayIdx = TODAY >= 0 && TODAY <= 4 ? TODAY : 3; // default Thu (school day in the reference)
 
@@ -158,18 +170,28 @@ export default function Home() {
   // ---------- printing: old top-bar button prints the current view;
   // new per-view "Print routine" buttons print just that routine ----------
   const [printTitle, setPrintTitle] = useState("");
-  const [printScope, setPrintScope] = useState<"class" | "teacher" | "all">("all");
-  function printRoutine(title: string, scope: "class" | "teacher" | "all") {
+  const [printScope, setPrintScope] = useState<"class" | "teacher" | "all" | "leave">("all");
+  function printRoutine(title: string, scope: "class" | "teacher" | "all" | "leave") {
     setPrintTitle(title);
     setPrintScope(scope);
     // let React re-render the print header before opening the dialog
     setTimeout(() => window.print(), 80);
   }
-  function currentPrint(): { title: string; scope: "class" | "teacher" | "all" } {
+  function currentPrint(): { title: string; scope: "class" | "teacher" | "all" | "leave" } {
     if (view === "class") return { title: `Class ${displayClass(cls.name)} routine — ${active?.year} · ${active?.label}`, scope: "class" };
     if (view === "teacher") return { title: `Teacher routine — ${selTeacher} — ${active?.year} · ${active?.label}`, scope: "teacher" };
     if (view === "whole") return { title: `Whole school routine — ${active?.year} · ${active?.label}`, scope: "all" };
+    if (view === "proxy") return { title: `Free teachers & proxy — ${active?.year} · ${active?.label}`, scope: "leave" };
     return { title: `Routine Manager — ${active?.year} · ${active?.label}`, scope: "all" };
+  }
+  // Share JPG for the class routine card.
+  const classRef = useRef<HTMLDivElement>(null);
+  const [sharingClass, setSharingClass] = useState(false);
+  async function shareClassJpg() {
+    setSharingClass(true);
+    try { await downloadJpg(classRef.current, `Class-${slug(displayClass(cls.name))}-routine.jpg`); }
+    catch { alert("Could not make the JPG — try Print / PDF instead."); }
+    setSharingClass(false);
   }
 
   // ---------- period editor (manual creation) ----------
@@ -202,7 +224,7 @@ export default function Home() {
   ];
 
   return (
-    <div className={`min-h-screen${printScope === "class" ? " print-scope-class" : ""}`}>
+    <div className={`min-h-screen${printScope === "class" ? " print-scope-class" : ""}${printScope === "leave" ? " print-scope-leave" : ""}`}>
       <header className="no-print sticky top-0 z-20 bg-white border-b flex flex-wrap items-center gap-2 px-3 py-2 sm:gap-3 sm:px-4 sm:py-3">
         <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-green-800 text-white flex items-center justify-center text-lg sm:text-xl shrink-0">📅</div>
         <div className="min-w-0"><div className="font-bold text-base sm:text-lg leading-tight truncate">Routine Manager</div><div className="text-[11px] sm:text-xs text-slate-500 truncate">{active?.year} · {active?.label} · {active?.isActive ? "Active" : ""} · {sbStatus}</div></div>
@@ -249,7 +271,7 @@ export default function Home() {
                 </div>
               </section>
 
-              <section className="bg-white rounded-2xl p-5">
+              <section ref={classRef} className="bg-white rounded-2xl p-5">
                 <div className="flex flex-wrap items-center gap-3 mb-3">
                   <button className="border rounded-lg px-3 py-2 no-print" onClick={() => setSelClass(prev => { const i = state.classes.findIndex(c => c.id === prev); return state.classes[(i - 1 + state.classes.length) % state.classes.length].id; })}>‹</button>
                   <h1 className="text-2xl font-bold">Class {displayClass(cls.name)}</h1>
@@ -257,6 +279,7 @@ export default function Home() {
                   <select className="border rounded-lg px-2 py-2 no-print" value={selClass} onChange={e => setSelClass(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select>
                   <span className="text-slate-500 text-sm no-print">{clsEntries.length} periods · {freeSlots} free slots · ends {clsEntries.length <= 25 ? "12:30" : clsEntries.length <= 30 ? "1:15" : "2:00"}</span>
                   <button className="border rounded-lg px-3 py-2 no-print" onClick={() => printRoutine(`Class ${displayClass(cls.name)} routine — ${active?.year} · ${active?.label}`, "class")}>🖨 Print routine</button>
+                  <button className="border rounded-lg px-3 py-2 no-print" disabled={sharingClass} onClick={shareClassJpg}>📤 {sharingClass ? "Making JPG…" : "Share JPG"}</button>
                   <span className="ml-auto bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-sm">{cls.formTeacher ? `Form teacher: ${cls.formTeacher}` : `No form teacher for ${displayClass(cls.name)}`}
                     <button className="ml-2 underline text-green-800 no-print" onClick={() => goView("manage")}>Assign in Manage →</button></span>
                 </div>
@@ -279,14 +302,14 @@ export default function Home() {
               <h1 className="text-2xl font-bold mb-1">Whole school — {active?.year} · {active?.label}</h1>
               <p className="text-sm text-slate-500 mb-4">Print / PDF: use your browser print dialog.</p>
               {state.classes.map(c => (
-                <div key={c.id} className="mb-6 break-inside-avoid">
+                <div key={c.id} className="mb-6 break-inside-avoid whole-class-print">
                   <h2 className="font-bold text-lg mb-2">Class {displayClass(c.name)}{c.formTeacher ? ` · Form teacher ${c.formTeacher}` : ""}</h2>
                   <Grid rows={classRows(c.id)} schoolOver={!entries.some(e => e.classId === c.id && (e.period === 6 || e.period === 7) && e.subject)} />
                 </div>
               ))}
             </div>
           )}
-          {view === "proxy" && <ProxyView state={state} update={update} />}
+          {view === "proxy" && <ProxyView state={state} update={update} onPrint={(title: string) => printRoutine(title, "leave")} />}
           {view === "form" && <FormView state={state} setView={setView} />}
           {view === "principal" && <PrincipalView state={state} update={update} setView={(v) => { if (v === "create") setCreateAutoStart(true); setView(v); }} />}
           {view === "coordinator" && <CoordinatorView state={state} />}
@@ -463,12 +486,21 @@ function TeacherView({ state, sel, setSel, onPrint }: { state: State; sel: strin
   const free = 35 - new Set(es.map(e => `${e.day}|${e.period}`)).size;
   const ver = state.versions.find(v => v.id === state.activeVersionId) || state.versions[0];
   const cells = DAYS.map((_, di) => PERIODS.map(p => ({ day: di, period: p.n, entry: es.find(x => x.day === di && x.period === p.n) })));
+  const ref = useRef<HTMLDivElement>(null);
+  const [sharing, setSharing] = useState(false);
+  async function shareJpg() {
+    setSharing(true);
+    try { await downloadJpg(ref.current, `Teacher-${slug(sel)}-routine.jpg`); }
+    catch { alert("Could not make the JPG — try Print / PDF instead."); }
+    setSharing(false);
+  }
   return (
-    <div className="bg-white rounded-2xl p-5">
+    <div ref={ref} className="bg-white rounded-2xl p-5">
       <div className="flex gap-3 items-center flex-wrap"><h1 className="text-2xl font-bold">Teacher routine</h1>
         <select className="border rounded-lg px-2 py-2 no-print" value={sel} onChange={e => setSel(e.target.value)}>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select>
         <span className="text-slate-500 text-sm no-print">{es.length} periods / week · {free} free slots</span>
-        <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(`Teacher routine — ${sel} — ${ver?.year} · ${ver?.label}`)}>🖨 Print routine</button></div>
+        <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(`Teacher routine — ${sel} — ${ver?.year} · ${ver?.label}`)}>🖨 Print routine</button>
+        <button className="border rounded-lg px-3 py-2 no-print" disabled={sharing} onClick={shareJpg}>📤 {sharing ? "Making JPG…" : "Share JPG"}</button></div>
       <p className="text-sm text-slate-500 mt-1">Subjects: {(state.teacherSubjects.find(t => t.teacher === sel)?.subjects || []).join(", ") || "—"}</p>
       <DayList cells={cells} allowAdd={false} />
       <div className="overflow-x-auto mt-3 hidden md:block print-table"><table className="w-full min-w-[700px] border-separate" style={{ borderSpacing: 6 }}>
@@ -485,6 +517,7 @@ function SubjectView({ state, sel, setSel }: { state: State; sel: string; setSel
   const es = entriesForVersion(state).filter(e => e.subject === sel);
   const classes = [...new Set(es.map(e => e.classId))].length;
   const teachers = [...new Set(es.map(e => e.teacher).filter(Boolean))];
+
   return (
     <div className="bg-white rounded-2xl p-5">
       <div className="flex gap-3 items-center flex-wrap"><h1 className="text-2xl font-bold">Subject routine</h1>
@@ -525,7 +558,7 @@ function dateForWeekday(idx: number): string { const d = new Date(); while (d.ge
 /** Routine day index for a calendar date, or -1 on Fri/Sat. */
 function dayIdxOf(dateStr: string): number { const g = new Date(dateStr + "T12:00:00").getDay(); return g >= 0 && g <= 4 ? g : -1; }
 
-function ProxyView({ state, update }: { state: State; update: (fn: (s: State) => State) => void }) {
+function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: State) => State) => void; onPrint: (title: string) => void }) {
   const [tab, setTab] = useState<"find" | "log" | "leave">("find");
   const [day, setDay] = useState(2); const [period, setPeriod] = useState(3); const [needClass, setNeedClass] = useState("");
   const free = freeTeachers(state, day, period);
@@ -612,10 +645,21 @@ function ProxyView({ state, update }: { state: State; update: (fn: (s: State) =>
     setShowForm(false);
   }
 
+  // --- on-leave day: print + share JPG (same routine card as TeacherView) ---
+  const leaveRef = useRef<HTMLDivElement>(null);
+  const [sharingLeave, setSharingLeave] = useState(false);
+  const leaveTitle = selLeave ? `On leave — ${selLeave} — ${leaveDate} (${leaveDayIdx >= 0 ? DAYS[leaveDayIdx] : ""})` : "";
+  async function shareLeaveJpg() {
+    setSharingLeave(true);
+    try { await downloadJpg(leaveRef.current, `On-leave-${slug(selLeave)}-${leaveDate}.jpg`); }
+    catch { alert("Could not make the JPG — try Print / PDF instead."); }
+    setSharingLeave(false);
+  }
+
   return (
     <div className="bg-white rounded-2xl p-5">
       <h1 className="text-2xl font-bold">Free teachers &amp; proxy</h1>
-      <div className="flex gap-2 mt-3">
+      <div className="flex gap-2 mt-3 no-print hide-on-leave-print">
         <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "find" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("find")}>Find a cover</button>
         <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "log" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("log")}>Proxy log {total > 0 && <span className="ml-1 bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{total} this month</span>}</button>
         <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "leave" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("leave")}>On leave {onLeaveToday.length > 0 && <span className="ml-1 bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{onLeaveToday.length} today</span>}</button>
@@ -705,14 +749,14 @@ function ProxyView({ state, update }: { state: State; update: (fn: (s: State) =>
 
       {tab === "leave" && (
         <div>
-          <p className="text-sm text-slate-500 mt-3">Mark a teacher on leave, then see their routine for that day with the teachers who could cover each period.</p>
-          <div className="flex gap-2 flex-wrap mt-3 items-end">
+          <p className="text-sm text-slate-500 mt-3 hide-on-leave-print">Mark a teacher on leave, then see their routine for that day with the teachers who could cover each period.</p>
+          <div className="flex gap-2 flex-wrap mt-3 items-end hide-on-leave-print">
             <label className="text-sm">Teacher <select className="border rounded-lg px-2 py-2 ml-1" value={markTeacher} onChange={e => setMarkTeacher(e.target.value)}>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></label>
             <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={markDate} onChange={e => setMarkDate(e.target.value)} /></label>
             <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={markLeave}>Mark on leave</button>
           </div>
           {(state.teacherLeave || []).length > 0 && (
-            <div className="mt-3">
+            <div className="mt-3 hide-on-leave-print">
               <h2 className="font-bold">Marked leave</h2>
               <ul className="mt-2 space-y-1">
                 {[...(state.teacherLeave || [])].sort((a, b) => b.date.localeCompare(a.date) || a.teacher.localeCompare(b.teacher)).map(l => (
@@ -724,24 +768,48 @@ function ProxyView({ state, update }: { state: State; update: (fn: (s: State) =>
               </ul>
             </div>
           )}
-          <h2 className="font-bold mt-5">Who can cover</h2>
-          <div className="flex gap-2 flex-wrap mt-2 items-center">
+          <div className="flex flex-wrap gap-3 items-center mt-5">
+            <h2 className="font-bold">Who can cover{selLeave ? ` — ${selLeave} · ${DAYS[leaveDayIdx] || ""} ${new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}` : ""}</h2>
+            {selLeave && leaveDayIdx >= 0 && (
+              <>
+                <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(leaveTitle)}>🖨 Print routine</button>
+                <button className="border rounded-lg px-3 py-2 no-print" disabled={sharingLeave} onClick={shareLeaveJpg}>📤 {sharingLeave ? "Making JPG…" : "Share JPG"}</button>
+              </>
+            )}
+          </div>
+          <div className="flex gap-2 flex-wrap mt-2 items-center hide-on-leave-print">
             <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={leaveDate} onChange={e => setLeaveDate(e.target.value)} /></label>
             {onLeaveToday.length ? onLeaveToday.map(t => <button key={t} onClick={() => setLeaveTeacher(t)} className={`px-3 py-1.5 rounded-full text-sm font-semibold border ${selLeave === t ? "bg-green-800 text-white border-green-800" : "bg-white"}`}>{t}</button>) : <span className="text-slate-500 text-sm">No teacher marked on leave on this date.</span>}
           </div>
           {selLeave && leaveDayIdx < 0 && <p className="text-sm text-slate-500 mt-3">Friday / Saturday — no school routine on this date.</p>}
           {selLeave && leaveDayIdx >= 0 && (
-            <div className="mt-3 space-y-2">
+            <div ref={leaveRef} className="leave-daylist mt-3 space-y-2">
+              <div className="font-bold text-sm">{selLeave} — {DAYS[leaveDayIdx]} {new Date(leaveDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}</div>
               {leaveEntries.length === 0 && <p className="text-sm text-slate-500">No periods for {selLeave} on {DAYS[leaveDayIdx]}.</p>}
               {leaveEntries.map(e => {
                 const cands = coverCandidates(state, leaveDayIdx, e.period, e.subject, leaveDate);
-                const p = PERIODS.find(x => x.n === e.period);
+                const p = PERIODS.find(x => x.n === e.period) || PERIODS[0];
+                const col = colorFor(e.subject);
                 return (
-                  <div key={e.id} className="border rounded-xl px-3 py-2">
-                    <div className="flex flex-wrap gap-2 items-center text-sm"><span className="font-semibold">P{e.period} {p?.time}</span><span>{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</span></div>
-                    {cands.best.length > 0 && <div className="mt-2"><span className="text-xs text-green-700 font-semibold">Best — teaches {e.subject}:</span><div className="flex flex-wrap gap-2 mt-1">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold hover:bg-green-200">{t} · Log cover</button>)}</div></div>}
-                    {cands.others.length > 0 && <div className="mt-2"><span className="text-xs text-slate-500">Also free:</span><div className="flex flex-wrap gap-2 mt-1">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="border rounded-full px-3 py-1 text-sm hover:bg-slate-50">{t} · Log cover</button>)}</div></div>}
-                    {cands.best.length === 0 && cands.others.length === 0 && <p className="text-sm text-slate-500 mt-1">No teacher free in this period.</p>}
+                  <div key={e.id} className="flex items-start gap-3 rounded-xl px-3 py-2.5" style={{ background: col.bg, borderLeft: `4px solid ${col.bar}` }}>
+                    <span className="w-12 shrink-0 font-bold text-sm">{p.label}<span className="block text-[10px] font-normal text-slate-500">{p.time}</span></span>
+                    <div className="flex-1 min-w-0">
+                      <div className="font-semibold text-sm">{e.subject}</div>
+                      <div className="text-xs text-slate-600">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")}{e.room ? ` · ${e.room}` : ""}</div>
+                      {cands.best.length > 0 && (
+                        <div className="mt-2">
+                          <div className="text-xs font-bold text-green-800">May cover — Best (teaches {e.subject}):</div>
+                          <div className="flex flex-wrap gap-2 mt-1">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold hover:bg-green-200 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-sm">{cands.best.join(", ")}</span></div>
+                        </div>
+                      )}
+                      {cands.others.length > 0 && (
+                        <div className="mt-2">
+                          <div className="text-xs font-semibold text-slate-600">May cover — Also free:</div>
+                          <div className="flex flex-wrap gap-2 mt-1">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="border rounded-full px-3 py-1 text-sm hover:bg-slate-50 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-sm">{cands.others.join(", ")}</span></div>
+                        </div>
+                      )}
+                      {cands.best.length === 0 && cands.others.length === 0 && <p className="text-sm text-slate-500 mt-1">No teacher free in this period.</p>}
+                    </div>
                   </div>
                 );
               })}
