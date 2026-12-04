@@ -1,3 +1,9 @@
+-- !!!! DO NOT RUN THIS FILE — SUPERSEDED !!!!
+-- It only deletes duplicate rows and keeps whichever version was loaded
+-- first, which is the OLD routine, not the sheet. Running it would lock
+-- in the old routine and delete the sheet's version.
+-- Run Supabase_Reseed_From_Sheet.sql instead.
+--
 -- School Routine Manager — remove the duplicate routine entries from Supabase
 -- Run this in Supabase: left menu > SQL Editor > New query, paste, Run.
 -- It only touches routine_entries. Nothing else changes.
