@@ -78,6 +78,18 @@ create table if not exists timetable_rules (
   mode text not null default 'strict' check (mode in ('strict','preference','off')),
   scope text not null default 'Everyone'
 );
+-- Proxy log: who covered which class (monthly counts keep the load fair).
+create table if not exists proxy_log (
+  id bigint generated always as identity primary key,
+  cover_date date not null,
+  day int not null,
+  period int not null check (period between 1 and 7),
+  class_id bigint not null references classes(id) on delete cascade,
+  subject text not null default '',
+  absent_teacher text not null default '',
+  cover_teacher text not null,
+  note text not null default ''
+);
 
 -- Row Level Security: enabled, with open read/write policies for now.
 -- Tighten these (e.g. auth.uid() checks) once Supabase Auth is added.
@@ -93,12 +105,17 @@ alter table teacher_overlap enable row level security;
 alter table teacher_unavailable enable row level security;
 alter table subject_limits enable row level security;
 alter table timetable_rules enable row level security;
+alter table proxy_log enable row level security;
 
 do $$ declare t text; begin
-  for t in select unnest(array['classes','teachers','subjects','rooms','routine_versions','routine_entries','class_subject_mapping','teacher_subjects','teacher_overlap','teacher_unavailable','subject_limits','timetable_rules']) loop
+  for t in select unnest(array['classes','teachers','subjects','rooms','routine_versions','routine_entries','class_subject_mapping','teacher_subjects','teacher_overlap','teacher_unavailable','subject_limits','timetable_rules','proxy_log']) loop
     execute format('drop policy if exists "open read" on %I', t);
     execute format('create policy "open read" on %I for select using (true)', t);
     execute format('drop policy if exists "open write" on %I', t);
     execute format('create policy "open write" on %I for all using (true) with check (true)', t);
   end loop;
 end $$;
+
+-- NOTE: the "open write" policies above are the current state (anyone with the
+-- link can change data). They will be replaced by signed-in-only policies
+-- when Supabase Auth is added.

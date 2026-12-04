@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { DAYS, PERIODS } from "../lib/seed";
+import { DAYS, PERIODS, SUBJECTS } from "../lib/seed";
 import {
   seedState, dedupeState,
   State, Entry, MappingRow, RuleMode, clashGroups, colorFor, displayClass, entriesForVersion,
   entryAt, freeTeachers, busyTeachers, gradeOf, health, isBvEvPair, isMerged, isOverlapAllowed,
-  maxWeeklyFor, roomClashes, sameDayRepeats, subjectTotal, swapSuggestions, weeklySubjectCounts,
+  maxWeeklyFor, proxyCountsForMonth, proxyLogForMonth, roomClashes, sameDayRepeats, subjectTotal, swapSuggestions, weeklySubjectCounts,
 } from "../lib/logic";
 import { supabaseConfigured, loadFromSupabase } from "../lib/supabase";
 
@@ -286,7 +286,7 @@ export default function Home() {
               ))}
             </div>
           )}
-          {view === "proxy" && <ProxyView state={state} />}
+          {view === "proxy" && <ProxyView state={state} update={update} />}
           {view === "form" && <FormView state={state} setView={setView} />}
           {view === "principal" && <PrincipalView state={state} update={update} setView={(v) => { if (v === "create") setCreateAutoStart(true); setView(v); }} />}
           {view === "coordinator" && <CoordinatorView state={state} />}
@@ -517,31 +517,161 @@ function RoomView({ state, sel, setSel }: { state: State; sel: string; setSel: (
     </div>
   );
 }
-function ProxyView({ state }: { state: State }) {
+const toISODate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+/** Most recent school day (Sun–Thu) on or before today. */
+function recentSchoolDay(): string { const d = new Date(); while (d.getDay() === 5 || d.getDay() === 6) d.setDate(d.getDate() - 1); return toISODate(d); }
+/** Most recent date with this weekday (0 = Sun … 4 = Thu). */
+function dateForWeekday(idx: number): string { const d = new Date(); while (d.getDay() !== idx) d.setDate(d.getDate() - 1); return toISODate(d); }
+/** Routine day index for a calendar date, or -1 on Fri/Sat. */
+function dayIdxOf(dateStr: string): number { const g = new Date(dateStr + "T12:00:00").getDay(); return g >= 0 && g <= 4 ? g : -1; }
+
+function ProxyView({ state, update }: { state: State; update: (fn: (s: State) => State) => void }) {
+  const [tab, setTab] = useState<"find" | "log">("find");
   const [day, setDay] = useState(2); const [period, setPeriod] = useState(3); const [needClass, setNeedClass] = useState("");
   const free = freeTeachers(state, day, period);
   const busy = busyTeachers(state, day, period);
   const unstaffed = entriesForVersion(state).filter(e => e.day === day && e.period === period && !e.teacher);
   const needSubject = unstaffed.find(e => String(e.classId) === needClass)?.subject || unstaffed[0]?.subject || "";
   const best = free.filter(t => (state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).includes(needSubject));
+
+  // --- proxy log ---
+  const now = new Date();
+  const [logYear, setLogYear] = useState(now.getFullYear());
+  const [logMonth, setLogMonth] = useState(now.getMonth());
+  const [showForm, setShowForm] = useState(false);
+  const [savedMsg, setSavedMsg] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(0);
+  const [fDate, setFDate] = useState(recentSchoolDay());
+  const [fClass, setFClass] = useState(state.classes[0]?.id || 1);
+  const [fPeriod, setFPeriod] = useState(1);
+  const [fSubject, setFSubject] = useState("");
+  const [fAbsent, setFAbsent] = useState("");
+  const [fCover, setFCover] = useState("");
+  const [fNote, setFNote] = useState("");
+  const fDay = dayIdxOf(fDate);
+  const routineEntry = fDay >= 0 ? entryAt(state, fClass, fDay, fPeriod) : undefined;
+  // Prefill subject + absent teacher from the routine whenever the slot changes.
+  useEffect(() => {
+    if (!showForm) return;
+    setFSubject(routineEntry?.subject || "");
+    setFAbsent(routineEntry?.teacher || "");
+  }, [fDate, fClass, fPeriod]);
+  function shiftMonth(delta: number) { let y = logYear, m = logMonth + delta; while (m < 0) { m += 12; y--; } while (m > 11) { m -= 12; y++; } setLogYear(y); setLogMonth(m); }
+  const monthName = new Date(logYear, logMonth, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+  const counts = proxyCountsForMonth(state, logYear, logMonth);
+  const logEntries = proxyLogForMonth(state, logYear, logMonth);
+  const total = logEntries.length;
+  const avg = total ? total / state.teachers.length : 0;
+  const maxCount = counts[0]?.count || 0;
+  function quickLog(cover: string) {
+    const entry = needClass ? unstaffed.find(e => String(e.classId) === needClass) : unstaffed[0];
+    setFDate(dateForWeekday(day));
+    setFClass(entry ? entry.classId : (state.classes[0]?.id || 1));
+    setFPeriod(period);
+    setFCover(cover); setFNote("");
+    setSavedMsg("");
+    setShowForm(true); setTab("log");
+  }
+  function saveCover() {
+    if (!fClass || !fCover) return;
+    update(s => {
+      if (!s.proxyLog) s.proxyLog = [];
+      s.proxyLog.push({ id: Math.max(0, ...s.proxyLog.map(e => e.id)) + 1, date: fDate, day: fDay, period: fPeriod, classId: fClass, subject: fSubject, absentTeacher: fAbsent, coverTeacher: fCover, note: fNote.trim() });
+      return s;
+    });
+    setSavedMsg(`Logged — ${fCover} covered ${displayClass(state.classes.find(c => c.id === fClass)?.name || "")} ${fSubject || ""} on ${new Date(fDate + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}.`);
+    setShowForm(false);
+  }
+
   return (
     <div className="bg-white rounded-2xl p-5">
       <h1 className="text-2xl font-bold">Free teachers &amp; proxy</h1>
-      <p className="text-sm text-slate-500">Pick a day and period to see who is free to cover.</p>
-      <div className="flex gap-2 mt-3 flex-wrap">
-        <select className="border rounded-lg px-2 py-2" value={day} onChange={e => setDay(Number(e.target.value))}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>
-        <select className="border rounded-lg px-2 py-2" value={period} onChange={e => setPeriod(Number(e.target.value))}>{PERIODS.map(p => <option key={p.n} value={p.n}>{p.label} {p.time}</option>)}</select>
-        <select className="border rounded-lg px-2 py-2" value={needClass} onChange={e => setNeedClass(e.target.value)}>
-          <option value="">Cover for… (unstaffed class)</option>
-          {unstaffed.map(e => <option key={e.id} value={e.classId}>{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</option>)}
-        </select>
+      <div className="flex gap-2 mt-3">
+        <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "find" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("find")}>Find a cover</button>
+        <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "log" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("log")}>Proxy log {total > 0 && <span className="ml-1 bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{total} this month</span>}</button>
       </div>
-      {needSubject && <div className="mt-4"><h2 className="font-bold">Best cover — teaches {needSubject}</h2><div className="flex flex-wrap gap-2 mt-2">{best.length ? best.map(t => <span key={t} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold">{t}</span>) : <span className="text-slate-500 text-sm">No free teacher assigned to {needSubject}.</span>}</div></div>}
-      <div className="grid md:grid-cols-2 gap-4 mt-4">
-        <div><h2 className="font-bold text-green-700">Free ({free.length})</h2><ul className="mt-2 space-y-1">{free.map(t => <li key={t} className="border rounded-lg px-3 py-2 text-sm">{t} <span className="text-slate-400">· {(state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).join(", ")}</span></li>)}</ul></div>
-        <div><h2 className="font-bold text-red-600">Busy ({busy.length})</h2><ul className="mt-2 space-y-1">{busy.map(b => <li key={b.teacher} className="border rounded-lg px-3 py-2 text-sm">{b.teacher} — {b.entries.map(e => `${displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} ${e.subject}`).join(", ")}</li>)}</ul>
-          <h2 className="font-bold mt-4">No teacher in this period ({unstaffed.length})</h2><ul className="mt-2 space-y-1">{unstaffed.map(e => <li key={e.id} className="border rounded-lg px-3 py-2 text-sm">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</li>)}</ul></div>
-      </div>
+
+      {tab === "find" && (
+        <div>
+          <p className="text-sm text-slate-500 mt-3">Pick a day and period to see who is free to cover.</p>
+          <div className="flex gap-2 mt-3 flex-wrap">
+            <select className="border rounded-lg px-2 py-2" value={day} onChange={e => setDay(Number(e.target.value))}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>
+            <select className="border rounded-lg px-2 py-2" value={period} onChange={e => setPeriod(Number(e.target.value))}>{PERIODS.map(p => <option key={p.n} value={p.n}>{p.label} {p.time}</option>)}</select>
+            <select className="border rounded-lg px-2 py-2" value={needClass} onChange={e => setNeedClass(e.target.value)}>
+              <option value="">Cover for… (unstaffed class)</option>
+              {unstaffed.map(e => <option key={e.id} value={e.classId}>{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</option>)}
+            </select>
+          </div>
+          {needSubject && <div className="mt-4"><h2 className="font-bold">Best cover — teaches {needSubject}</h2><div className="flex flex-wrap gap-2 mt-2">{best.length ? best.map(t => <button key={t} onClick={() => quickLog(t)} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold hover:bg-green-200">{t} · Log cover</button>) : <span className="text-slate-500 text-sm">No free teacher assigned to {needSubject}.</span>}</div></div>}
+          <div className="grid md:grid-cols-2 gap-4 mt-4">
+            <div><h2 className="font-bold text-green-700">Free ({free.length})</h2><ul className="mt-2 space-y-1">{free.map(t => <li key={t} className="border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2"><span>{t} <span className="text-slate-400">· {(state.teacherSubjects.find(x => x.teacher === t)?.subjects || []).join(", ")}</span></span><button onClick={() => quickLog(t)} className="shrink-0 text-green-800 underline text-xs">Log cover</button></li>)}</ul></div>
+            <div><h2 className="font-bold text-red-600">Busy ({busy.length})</h2><ul className="mt-2 space-y-1">{busy.map(b => <li key={b.teacher} className="border rounded-lg px-3 py-2 text-sm">{b.teacher} — {b.entries.map(e => `${displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} ${e.subject}`).join(", ")}</li>)}</ul>
+              <h2 className="font-bold mt-4">No teacher in this period ({unstaffed.length})</h2><ul className="mt-2 space-y-1">{unstaffed.map(e => <li key={e.id} className="border rounded-lg px-3 py-2 text-sm">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</li>)}</ul></div>
+          </div>
+        </div>
+      )}
+
+      {tab === "log" && (
+        <div>
+          <div className="flex flex-wrap gap-3 items-center mt-3">
+            <button className="border rounded-lg px-3 py-2" onClick={() => shiftMonth(-1)}>‹</button>
+            <h2 className="font-bold text-lg">{monthName}</h2>
+            <button className="border rounded-lg px-3 py-2" onClick={() => shiftMonth(1)}>›</button>
+            <span className="text-slate-500 text-sm">{total} cover{total === 1 ? "" : "s"} this month · average {avg.toFixed(1)} per teacher</span>
+            <button className="ml-auto bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={() => { setFDate(recentSchoolDay()); setFNote(""); setSavedMsg(""); setShowForm(v => !v); }}>{showForm ? "Close form" : "+ Log a cover"}</button>
+          </div>
+          {savedMsg && <p className="text-green-700 text-sm mt-2">{savedMsg}</p>}
+
+          {showForm && (
+            <div className="border rounded-xl p-4 mt-3 space-y-3">
+              <div className="flex gap-2 flex-wrap">
+                <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={fDate} onChange={e => setFDate(e.target.value)} /></label>
+                <label className="text-sm">Period <select className="border rounded-lg px-2 py-2 ml-1" value={fPeriod} onChange={e => setFPeriod(Number(e.target.value))}>{PERIODS.map(p => <option key={p.n} value={p.n}>{p.label} {p.time}</option>)}</select></label>
+                <label className="text-sm">Class <select className="border rounded-lg px-2 py-2 ml-1" value={fClass} onChange={e => setFClass(Number(e.target.value))}>{state.classes.map(c => <option key={c.id} value={c.id}>{displayClass(c.name)}</option>)}</select></label>
+              </div>
+              <p className="text-xs text-slate-500">{fDay >= 0 ? `Routine: ${routineEntry?.subject || "—"} with ${routineEntry?.teacher || "no teacher"} — subject and absent teacher filled in from it.` : "Friday / Saturday — no school routine, so pick the subject and absent teacher yourself."}</p>
+              <div className="flex gap-2 flex-wrap">
+                <label className="text-sm">Subject <select className="border rounded-lg px-2 py-2 ml-1" value={fSubject} onChange={e => setFSubject(e.target.value)}><option value="">—</option>{SUBJECTS.map(s => <option key={s} value={s}>{s}</option>)}</select></label>
+                <label className="text-sm">Absent teacher <select className="border rounded-lg px-2 py-2 ml-1" value={fAbsent} onChange={e => setFAbsent(e.target.value)}><option value="">— unstaffed —</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></label>
+                <label className="text-sm">Cover teacher <select className="border rounded-lg px-2 py-2 ml-1" value={fCover} onChange={e => setFCover(e.target.value)}><option value="">— pick —</option>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></label>
+                <label className="text-sm flex-1">Note <input className="border rounded-lg px-2 py-2 ml-1 w-full" value={fNote} onChange={e => setFNote(e.target.value)} placeholder="e.g. sick leave" /></label>
+              </div>
+              <div className="flex gap-2">
+                <button disabled={!fClass || !fCover} onClick={saveCover} className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold disabled:opacity-50">Save cover</button>
+                <button className="border rounded-lg px-4 py-2" onClick={() => setShowForm(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+
+          <h2 className="font-bold mt-5">Covers per teacher — {monthName}</h2>
+          {total === 0 ? <p className="text-slate-500 text-sm mt-2">No covers logged this month yet.</p> : (
+            <div className="mt-2 space-y-1">
+              {counts.map(c => (
+                <div key={c.teacher} className="flex items-center gap-2 text-sm">
+                  <span className="w-24 shrink-0 font-semibold">{c.teacher}</span>
+                  <div className="flex-1 h-3 bg-slate-100 rounded overflow-hidden"><div className="h-3 bg-green-700 rounded" style={{ width: `${maxCount ? (c.count / maxCount) * 100 : 0}%` }} /></div>
+                  <span className="w-6 text-right font-bold">{c.count}</span>
+                  {c.count === maxCount && c.count > avg && c.count > 0 && <span className="text-xs bg-amber-100 text-amber-800 rounded-full px-2 py-0.5">Highest load</span>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <h2 className="font-bold mt-5">Log — {monthName} ({total})</h2>
+          {total === 0 ? <p className="text-slate-500 text-sm mt-2">Nothing logged yet. Use “Log cover” next to a free teacher, or “+ Log a cover” above.</p> : (
+            <ul className="mt-2 space-y-1">
+              {logEntries.map(e => (
+                <li key={e.id} className="border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2">
+                  <span>
+                    <b>{new Date(e.date + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</b>{e.day >= 0 ? ` · ${DAYS[e.day]}` : ""} · P{e.period} · {displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} {e.subject ? `· ${e.subject}` : ""} — {e.absentTeacher ? `${e.absentTeacher} → ` : ""}<b>{e.coverTeacher}</b>{e.note ? ` · ${e.note}` : ""}
+                  </span>
+                  <button onClick={() => { if (confirmDelete === e.id) { update(s => { s.proxyLog = (s.proxyLog || []).filter(x => x.id !== e.id); return s; }); setConfirmDelete(0); } else setConfirmDelete(e.id); }} className="shrink-0 text-red-600 text-xs underline">{confirmDelete === e.id ? "Tap again to delete" : "×"}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }

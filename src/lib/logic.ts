@@ -2,6 +2,7 @@
 import { DAYS, PERIODS, SEED_CLASSES, SEED_ENTRIES, SEED_MAPPING, SEED_OVERLAP, SEED_TEACHER_SUBJECTS, SEED_TEACHERS, SEED_VERSIONS } from "./seed";
 
 export type Entry = { id: number; versionId: number; classId: number; day: number; period: number; subject: string; teacher: string; room: string };
+export type ProxyEntry = { id: number; date: string; day: number; period: number; classId: number; subject: string; absentTeacher: string; coverTeacher: string; note: string };
 export type ClassRow = { id: number; name: string; formTeacher: string };
 export type MappingRow = { classId: number; subject: string; teacher: string; periodsPerWeek: number; maxWeekly: number };
 export type RuleMode = "strict" | "preference" | "off";
@@ -10,7 +11,7 @@ export type VersionRow = { id: number; year: number; label: string; isActive: bo
 
 export type State = {
   classes: ClassRow[]; teachers: string[]; entries: Entry[]; versions: VersionRow[];
-  activeVersionId: number; mapping: MappingRow[];
+  activeVersionId: number; mapping: MappingRow[]; proxyLog: ProxyEntry[];
   teacherSubjects: { teacher: string; subjects: string[] }[];
   overlap: { teacher: string; subjects: string[]; allowMultiple: boolean }[];
   subjectLimits: { subject: string; maxWeekly: number }[];
@@ -75,6 +76,7 @@ export function seedState(): State {
     entries: SEED_ENTRIES.map((e, i) => ({ id: i + 1, versionId: 1, classId: e[0], day: e[1], period: e[2], subject: e[3], teacher: e[4], room: e[5] })),
     versions: SEED_VERSIONS.map(v => ({ ...v })),
     activeVersionId: 1,
+    proxyLog: [],
     mapping: SEED_MAPPING.map(m => ({ ...m })),
     teacherSubjects: SEED_TEACHER_SUBJECTS.map(t => ({ ...t, subjects: [...t.subjects] })),
     overlap: SEED_OVERLAP.map(o => ({ ...o, subjects: [...o.subjects] })),
@@ -207,6 +209,19 @@ export function health(s: State) {
   const issues = deductions.filter(d => d.count > 0).length;
   return { score, grade, issues, deductions, clashes, unassigned, repeats, noForm, roomClashes: roomC, longRuns };
 }
+/** Proxy log: covers in one calendar month, newest first. Month is 0-based. */
+export function proxyLogForMonth(s: State, year: number, month: number): ProxyEntry[] {
+  const prefix = `${year}-${String(month + 1).padStart(2, "0")}-`;
+  return (s.proxyLog || []).filter(e => e.date.startsWith(prefix)).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+}
+
+/** Monthly cover counts per teacher, most covers first. Includes teachers with 0. */
+export function proxyCountsForMonth(s: State, year: number, month: number): { teacher: string; count: number }[] {
+  const counts = new Map<string, number>(s.teachers.map(t => [t, 0]));
+  for (const e of proxyLogForMonth(s, year, month)) counts.set(e.coverTeacher, (counts.get(e.coverTeacher) || 0) + 1);
+  return [...counts.entries()].map(([teacher, count]) => ({ teacher, count })).sort((a, b) => b.count - a.count || a.teacher.localeCompare(b.teacher));
+}
+
 export function freeTeachers(s: State, day: number, period: number, vid?: number) {
   const busy = new Set(entriesForVersion(s, vid).filter(e => e.day === day && e.period === period && e.teacher).map(e => e.teacher));
   return s.teachers.filter(t => !busy.has(t));
