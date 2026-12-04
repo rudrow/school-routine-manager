@@ -3,9 +3,9 @@ import { useEffect, useMemo, useState } from "react";
 import { DAYS, PERIODS, SUBJECTS } from "../lib/seed";
 import {
   seedState, dedupeState,
-  State, Entry, MappingRow, RuleMode, clashGroups, colorFor, displayClass, entriesForVersion,
+  State, Entry, MappingRow, RuleMode, clashGroups, colorFor, coverCandidates, displayClass, entriesForVersion,
   entryAt, freeTeachers, busyTeachers, gradeOf, health, isBvEvPair, isMerged, isOverlapAllowed,
-  maxWeeklyFor, proxyCountsForMonth, proxyLogForMonth, roomClashes, sameDayRepeats, subjectTotal, swapSuggestions, weeklySubjectCounts,
+  leavesForDate, maxWeeklyFor, proxyCountsForMonth, proxyLogForMonth, roomClashes, sameDayRepeats, subjectTotal, swapSuggestions, weeklySubjectCounts,
 } from "../lib/logic";
 import { supabaseConfigured, loadFromSupabase } from "../lib/supabase";
 
@@ -526,7 +526,7 @@ function dateForWeekday(idx: number): string { const d = new Date(); while (d.ge
 function dayIdxOf(dateStr: string): number { const g = new Date(dateStr + "T12:00:00").getDay(); return g >= 0 && g <= 4 ? g : -1; }
 
 function ProxyView({ state, update }: { state: State; update: (fn: (s: State) => State) => void }) {
-  const [tab, setTab] = useState<"find" | "log">("find");
+  const [tab, setTab] = useState<"find" | "log" | "leave">("find");
   const [day, setDay] = useState(2); const [period, setPeriod] = useState(3); const [needClass, setNeedClass] = useState("");
   const free = freeTeachers(state, day, period);
   const busy = busyTeachers(state, day, period);
@@ -566,14 +566,40 @@ function ProxyView({ state, update }: { state: State; update: (fn: (s: State) =>
   const total = logEntries.length;
   const avg = total ? total / state.teachers.length : 0;
   const maxCount = counts[0]?.count || 0;
-  function quickLog(cover: string) {
-    const entry = needClass ? unstaffed.find(e => String(e.classId) === needClass) : unstaffed[0];
-    setFDate(dateForWeekday(day));
-    setFClass(entry ? entry.classId : (state.classes[0]?.id || 1));
-    setFPeriod(period);
+  function quickLog(cover: string, slot?: { date: string; classId: number; period: number }) {
+    if (slot) {
+      setFDate(slot.date); setFClass(slot.classId); setFPeriod(slot.period);
+    } else {
+      const entry = needClass ? unstaffed.find(e => String(e.classId) === needClass) : unstaffed[0];
+      setFDate(dateForWeekday(day));
+      setFClass(entry ? entry.classId : (state.classes[0]?.id || 1));
+      setFPeriod(period);
+    }
     setFCover(cover); setFNote("");
     setSavedMsg("");
     setShowForm(true); setTab("log");
+  }
+  // --- teacher leave ---
+  const [markTeacher, setMarkTeacher] = useState(state.teachers[0] || "");
+  const [markDate, setMarkDate] = useState(recentSchoolDay());
+  const [leaveDate, setLeaveDate] = useState(recentSchoolDay());
+  const [leaveTeacher, setLeaveTeacher] = useState("");
+  const onLeaveToday = leavesForDate(state, leaveDate);
+  const selLeave = onLeaveToday.includes(leaveTeacher) ? leaveTeacher : (onLeaveToday[0] || "");
+  const leaveDayIdx = dayIdxOf(leaveDate);
+  const leaveEntries = selLeave && leaveDayIdx >= 0 ? entriesForVersion(state).filter(e => e.teacher === selLeave && e.day === leaveDayIdx).sort((a, b) => a.period - b.period) : [];
+  function markLeave() {
+    if (!markTeacher || !markDate) return;
+    update(s => {
+      if (!s.teacherLeave) s.teacherLeave = [];
+      if (s.teacherLeave.some(l => l.teacher === markTeacher && l.date === markDate)) return s;
+      s.teacherLeave.push({ id: Math.max(0, ...s.teacherLeave.map(l => l.id)) + 1, teacher: markTeacher, date: markDate });
+      return s;
+    });
+    setLeaveDate(markDate); setLeaveTeacher(markTeacher);
+  }
+  function removeLeave(id: number) {
+    update(s => { s.teacherLeave = (s.teacherLeave || []).filter(l => l.id !== id); return s; });
   }
   function saveCover() {
     if (!fClass || !fCover) return;
@@ -592,6 +618,7 @@ function ProxyView({ state, update }: { state: State; update: (fn: (s: State) =>
       <div className="flex gap-2 mt-3">
         <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "find" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("find")}>Find a cover</button>
         <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "log" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("log")}>Proxy log {total > 0 && <span className="ml-1 bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{total} this month</span>}</button>
+        <button className={`px-4 py-2 rounded-lg font-semibold ${tab === "leave" ? "bg-green-800 text-white" : "border"}`} onClick={() => setTab("leave")}>On leave {onLeaveToday.length > 0 && <span className="ml-1 bg-amber-100 text-amber-800 text-xs rounded-full px-2 py-0.5">{onLeaveToday.length} today</span>}</button>
       </div>
 
       {tab === "find" && (
@@ -672,6 +699,53 @@ function ProxyView({ state, update }: { state: State; update: (fn: (s: State) =>
                 </li>
               ))}
             </ul>
+          )}
+        </div>
+      )}
+
+      {tab === "leave" && (
+        <div>
+          <p className="text-sm text-slate-500 mt-3">Mark a teacher on leave, then see their routine for that day with the teachers who could cover each period.</p>
+          <div className="flex gap-2 flex-wrap mt-3 items-end">
+            <label className="text-sm">Teacher <select className="border rounded-lg px-2 py-2 ml-1" value={markTeacher} onChange={e => setMarkTeacher(e.target.value)}>{state.teachers.map(t => <option key={t} value={t}>{t}</option>)}</select></label>
+            <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={markDate} onChange={e => setMarkDate(e.target.value)} /></label>
+            <button className="bg-green-800 text-white rounded-lg px-4 py-2 font-semibold" onClick={markLeave}>Mark on leave</button>
+          </div>
+          {(state.teacherLeave || []).length > 0 && (
+            <div className="mt-3">
+              <h2 className="font-bold">Marked leave</h2>
+              <ul className="mt-2 space-y-1">
+                {[...(state.teacherLeave || [])].sort((a, b) => b.date.localeCompare(a.date) || a.teacher.localeCompare(b.teacher)).map(l => (
+                  <li key={l.id} className="border rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-2">
+                    <span>{l.teacher} — {new Date(l.date + "T12:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</span>
+                    <button className="shrink-0 text-red-600 underline text-xs" onClick={() => removeLeave(l.id)}>Remove</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <h2 className="font-bold mt-5">Who can cover</h2>
+          <div className="flex gap-2 flex-wrap mt-2 items-center">
+            <label className="text-sm">Date <input type="date" className="border rounded-lg px-2 py-2 ml-1" value={leaveDate} onChange={e => setLeaveDate(e.target.value)} /></label>
+            {onLeaveToday.length ? onLeaveToday.map(t => <button key={t} onClick={() => setLeaveTeacher(t)} className={`px-3 py-1.5 rounded-full text-sm font-semibold border ${selLeave === t ? "bg-green-800 text-white border-green-800" : "bg-white"}`}>{t}</button>) : <span className="text-slate-500 text-sm">No teacher marked on leave on this date.</span>}
+          </div>
+          {selLeave && leaveDayIdx < 0 && <p className="text-sm text-slate-500 mt-3">Friday / Saturday — no school routine on this date.</p>}
+          {selLeave && leaveDayIdx >= 0 && (
+            <div className="mt-3 space-y-2">
+              {leaveEntries.length === 0 && <p className="text-sm text-slate-500">No periods for {selLeave} on {DAYS[leaveDayIdx]}.</p>}
+              {leaveEntries.map(e => {
+                const cands = coverCandidates(state, leaveDayIdx, e.period, e.subject, leaveDate);
+                const p = PERIODS.find(x => x.n === e.period);
+                return (
+                  <div key={e.id} className="border rounded-xl px-3 py-2">
+                    <div className="flex flex-wrap gap-2 items-center text-sm"><span className="font-semibold">P{e.period} {p?.time}</span><span>{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")} · {e.subject}</span></div>
+                    {cands.best.length > 0 && <div className="mt-2"><span className="text-xs text-green-700 font-semibold">Best — teaches {e.subject}:</span><div className="flex flex-wrap gap-2 mt-1">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="bg-green-100 rounded-full px-3 py-1 text-sm font-semibold hover:bg-green-200">{t} · Log cover</button>)}</div></div>}
+                    {cands.others.length > 0 && <div className="mt-2"><span className="text-xs text-slate-500">Also free:</span><div className="flex flex-wrap gap-2 mt-1">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="border rounded-full px-3 py-1 text-sm hover:bg-slate-50">{t} · Log cover</button>)}</div></div>}
+                    {cands.best.length === 0 && cands.others.length === 0 && <p className="text-sm text-slate-500 mt-1">No teacher free in this period.</p>}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}

@@ -91,6 +91,14 @@ create table if not exists proxy_log (
   note text not null default ''
 );
 
+-- Teacher leave: who is away on which date (drives the "On leave" cover view).
+create table if not exists teacher_leave (
+  id bigint generated always as identity primary key,
+  teacher_name text not null,
+  leave_date date not null,
+  unique (teacher_name, leave_date)
+);
+
 -- Row Level Security: enabled, with open read/write policies for now.
 -- Tighten these (e.g. auth.uid() checks) once Supabase Auth is added.
 alter table classes enable row level security;
@@ -106,9 +114,10 @@ alter table teacher_unavailable enable row level security;
 alter table subject_limits enable row level security;
 alter table timetable_rules enable row level security;
 alter table proxy_log enable row level security;
+alter table teacher_leave enable row level security;
 
 do $$ declare t text; begin
-  for t in select unnest(array['classes','teachers','subjects','rooms','routine_versions','routine_entries','class_subject_mapping','teacher_subjects','teacher_overlap','teacher_unavailable','subject_limits','timetable_rules','proxy_log']) loop
+  for t in select unnest(array['classes','teachers','subjects','rooms','routine_versions','routine_entries','class_subject_mapping','teacher_subjects','teacher_overlap','teacher_unavailable','subject_limits','timetable_rules','proxy_log','teacher_leave']) loop
     execute format('drop policy if exists "open read" on %I', t);
     execute format('create policy "open read" on %I for select using (true)', t);
     execute format('drop policy if exists "open write" on %I', t);

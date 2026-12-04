@@ -3,6 +3,7 @@ import { DAYS, PERIODS, SEED_CLASSES, SEED_ENTRIES, SEED_MAPPING, SEED_OVERLAP, 
 
 export type Entry = { id: number; versionId: number; classId: number; day: number; period: number; subject: string; teacher: string; room: string };
 export type ProxyEntry = { id: number; date: string; day: number; period: number; classId: number; subject: string; absentTeacher: string; coverTeacher: string; note: string };
+export type LeaveEntry = { id: number; teacher: string; date: string };
 export type ClassRow = { id: number; name: string; formTeacher: string };
 export type MappingRow = { classId: number; subject: string; teacher: string; periodsPerWeek: number; maxWeekly: number };
 export type RuleMode = "strict" | "preference" | "off";
@@ -11,7 +12,7 @@ export type VersionRow = { id: number; year: number; label: string; isActive: bo
 
 export type State = {
   classes: ClassRow[]; teachers: string[]; entries: Entry[]; versions: VersionRow[];
-  activeVersionId: number; mapping: MappingRow[]; proxyLog: ProxyEntry[];
+  activeVersionId: number; mapping: MappingRow[]; proxyLog: ProxyEntry[]; teacherLeave: LeaveEntry[];
   teacherSubjects: { teacher: string; subjects: string[] }[];
   overlap: { teacher: string; subjects: string[]; allowMultiple: boolean }[];
   subjectLimits: { subject: string; maxWeekly: number }[];
@@ -77,6 +78,7 @@ export function seedState(): State {
     versions: SEED_VERSIONS.map(v => ({ ...v })),
     activeVersionId: 1,
     proxyLog: [],
+    teacherLeave: [],
     mapping: SEED_MAPPING.map(m => ({ ...m })),
     teacherSubjects: SEED_TEACHER_SUBJECTS.map(t => ({ ...t, subjects: [...t.subjects] })),
     overlap: SEED_OVERLAP.map(o => ({ ...o, subjects: [...o.subjects] })),
@@ -225,6 +227,20 @@ export function proxyCountsForMonth(s: State, year: number, month: number): { te
 export function freeTeachers(s: State, day: number, period: number, vid?: number) {
   const busy = new Set(entriesForVersion(s, vid).filter(e => e.day === day && e.period === period && e.teacher).map(e => e.teacher));
   return s.teachers.filter(t => !busy.has(t));
+}
+/** Teachers marked on leave on a given date (ISO). */
+export function leavesForDate(s: State, dateISO: string): string[] {
+  return [...new Set((s.teacherLeave || []).filter(l => l.date === dateISO).map(l => l.teacher))].sort();
+}
+export function isOnLeave(s: State, teacher: string, dateISO: string): boolean {
+  return (s.teacherLeave || []).some(l => l.teacher === teacher && l.date === dateISO);
+}
+/** Cover candidates for one period of an absent teacher's day: teachers free
+ *  that slot, excluding anyone on leave that date. "Best" teaches the subject. */
+export function coverCandidates(s: State, day: number, period: number, subject: string, dateISO: string): { best: string[]; others: string[] } {
+  const free = freeTeachers(s, day, period).filter(t => !isOnLeave(s, t, dateISO));
+  const teaches = (t: string) => (s.teacherSubjects.find(x => x.teacher === t)?.subjects || []).includes(subject);
+  return { best: free.filter(teaches), others: free.filter(t => !teaches(t)) };
 }
 export function busyTeachers(s: State, day: number, period: number, vid?: number) {
   const m = new Map<string, Entry[]>();
