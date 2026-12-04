@@ -32,8 +32,20 @@ function formatWeekdayDMY(iso: string | Date): string {
   const d = typeof iso === "string" ? new Date(iso + "T12:00:00") : iso;
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "long", year: "numeric" });
 }
-const TODAY = ["Sun", "Mon", "Tue", "Wed", "Thu"].indexOf(new Date().toLocaleDateString("en-GB", { weekday: "short" }));
-const todayIdx = TODAY >= 0 && TODAY <= 4 ? TODAY : 3; // default Thu (school day in the reference)
+/** Today, computed fresh from getDay() (0=Sun … 6=Sat) — no locale-string parsing.
+ *  School days are Sun–Thu (0–4). On Fri/Sat there is no "Today" highlight
+ *  (todayIdx = -1) and the mobile day list defaults to Sunday, the next school day. */
+function todayInfo() {
+  const now = new Date();
+  const jsDay = now.getDay();
+  const isSchoolDay = jsDay >= 0 && jsDay <= 4;
+  return { now, jsDay, isSchoolDay, todayIdx: isSchoolDay ? jsDay : -1, defaultDayIdx: isSchoolDay ? jsDay : 0 };
+}
+function todayNote(): string | null {
+  const { now, isSchoolDay } = todayInfo();
+  if (isSchoolDay) return null;
+  return `Today is ${formatWeekdayDMY(now)} — no school. Showing Sunday, the next school day.`;
+}
 
 type View = "class" | "teacher" | "subject" | "room" | "whole" | "proxy" | "form" | "principal" | "coordinator" | "create" | "reports" | "manage";
 
@@ -140,11 +152,16 @@ export default function Home() {
     });
   };
 
+  // Today, computed on each render (getDay, no locale parsing; -1 on Fri/Sat).
+  const today = todayInfo();
+  const todayIdx = today.todayIdx;
+
   // ---------- shared grid ----------
   // schoolOver: this class finishes at 12:30, so P6/P7 are "School over", not "Free".
-  function Grid({ rows, editable, onCell, schoolOver }: { rows: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }[][]; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void; schoolOver?: boolean }) {
+  function Grid({ rows, editable, onCell, schoolOver, showTodayNote }: { rows: { day: number; period: number; entry?: Entry; label?: string; sub?: string; clash?: boolean; merged?: boolean }[][]; editable?: boolean; onCell?: (day: number, period: number, e?: Entry) => void; schoolOver?: boolean; showTodayNote?: boolean }) {
     return (
       <div className="overflow-x-auto">
+        {!today.isSchoolDay && showTodayNote && <p className="text-xs text-slate-500 mb-2">{todayNote()}</p>}
         <table className="w-full min-w-[760px] border-separate" style={{ borderSpacing: 6 }}>
           <thead><tr>
             <th className="text-left text-xs text-slate-500 w-14">Day</th>
@@ -341,7 +358,7 @@ export default function Home() {
                     <button className="ml-2 underline text-green-800 no-print" onClick={() => goView("manage")}>Assign in Manage →</button></span>
                 </div>
                 <p className="text-xs text-slate-400 mb-2 no-print">View only — to change a period, use Edit routine above.</p>
-                <div className="hidden md:block print-table"><Grid rows={classRows(cls.id)} schoolOver={clsSchoolOver} /></div>
+                <div className="hidden md:block print-table"><Grid rows={classRows(cls.id)} schoolOver={clsSchoolOver} showTodayNote /></div>
                 <DayList cells={classRows(cls.id)} schoolOver={clsSchoolOver} />
                 <div className="mt-3 flex flex-wrap gap-2 text-sm"><span className="font-semibold">Periods / week</span>
                   {clsCounts.map(c => <span key={c.subject} className="rounded-full px-3 py-1" style={{ background: colorFor(c.subject).bg }}><span style={{ color: colorFor(c.subject).bar }}>●</span> {c.subject} {c.count}</span>)}
@@ -472,10 +489,12 @@ function DayList({ cells, onEdit, onDelete, allowAdd = true, schoolOver }: {
   allowAdd?: boolean;
   schoolOver?: boolean;
 }) {
-  const [day, setDay] = useState(todayIdx);
+  const info = todayInfo();
+  const [day, setDay] = useState(info.defaultDayIdx);
   const rows = cells[day] || [];
   return (
     <div className="md:hidden print-daylist">
+      {!info.isSchoolDay && <p className="text-xs text-slate-500 mb-2">{todayNote()}</p>}
       <div className="flex gap-1.5 mb-3 overflow-x-auto pb-1">
         {DAYS.map((d, i) => (
           <button key={d} onClick={() => setDay(i)} className={`shrink-0 px-3.5 py-2 rounded-full text-sm font-semibold border ${day === i ? "bg-green-800 text-white border-green-800" : "bg-white"}`}>{d}</button>
@@ -559,10 +578,11 @@ function TeacherView({ state, sel, setSel, onPrint }: { state: State; sel: strin
         <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(`Teacher routine — ${sel} — ${ver?.year} · ${ver?.label}`)}>🖨 Print routine</button>
         <button className="border rounded-lg px-3 py-2 no-print" disabled={sharing} onClick={shareJpg}>📤 {sharing ? "Making JPG…" : "Share JPG"}</button></div>
       <p className="text-sm text-slate-500 mt-1">Subjects: {(state.teacherSubjects.find(t => t.teacher === sel)?.subjects || []).join(", ") || "—"}</p>
+      {!todayInfo().isSchoolDay && <p className="text-xs text-slate-500 mt-1">{todayNote()}</p>}
       <DayList cells={cells} allowAdd={false} />
       <div className="overflow-x-auto mt-3 hidden md:block print-table"><table className="w-full min-w-[700px] border-separate" style={{ borderSpacing: 6 }}>
         <thead><tr><th className="text-left text-xs">Day</th>{PERIODS.map(p => <th key={p.n} className="text-left text-xs">{p.label}<div className="text-slate-400 font-normal">{p.time}</div></th>)}</tr></thead>
-        <tbody>{DAYS.map((d, di) => <tr key={d}><td className="font-semibold text-sm">{d}</td>{PERIODS.map(p => {
+        <tbody>{DAYS.map((d, di) => <tr key={d}><td className={`rounded-lg px-2 py-3 text-sm font-semibold ${di === todayInfo().todayIdx ? "bg-green-800 text-white" : ""}`}>{d} {di === todayInfo().todayIdx ? <span className="block text-[10px] font-normal">Today</span> : ""}</td>{PERIODS.map(p => {
           const e = es.find(x => x.day === di && x.period === p.n);
           return <td key={p.n}>{e ? <div className="rounded-xl px-3 py-2 h-[62px]" style={{ background: colorFor(e.subject).bg, borderLeft: `4px solid ${colorFor(e.subject).bar}` }}><div className="font-semibold text-sm">{e.subject}</div><div className="text-xs text-slate-600">{displayClass(state.classes.find(c => c.id === e.classId)?.name || "")}</div></div> : <div className="h-[62px] rounded-xl border border-dashed border-slate-200 text-xs text-slate-400 flex items-center justify-center">Free</div>}</td>;
         })}</tr>)}</tbody></table></div>
@@ -1159,6 +1179,11 @@ function ManageView({ state, update }: { state: State; update: (fn: (s: State) =
   const [confirm, setConfirm] = useState<{ kind: "class" | "teacher"; name: string; id: number } | null>(null);
   const [dupClass, setDupClass] = useState(1); const [dupName, setDupName] = useState("Eight_E");
   const [newYear, setNewYear] = useState(2027); const [newLabel, setNewLabel] = useState("Version 1");
+  // Step 6 · Years & versions — inline edit + two-tap delete for every version.
+  const [editVersionId, setEditVersionId] = useState<number | null>(null);
+  const [editYear, setEditYear] = useState(2026); const [editLabel, setEditLabel] = useState("");
+  const [confirmVersionId, setConfirmVersionId] = useState<number | null>(null);
+  const [versionNotice, setVersionNotice] = useState("");
   const steps = [
     { n: 1, label: "Classes & teachers", done: state.classes.length > 0 && state.teachers.length > 0 },
     { n: 2, label: "Teacher subjects", done: state.teacherSubjects.some(t => t.subjects.length > 0) },
@@ -1242,9 +1267,31 @@ function ManageView({ state, update }: { state: State; update: (fn: (s: State) =
       </section>
 
       <section id="step-6" className="bg-white rounded-2xl p-5"><h2 className="font-bold text-lg">Step 6 · Years &amp; versions</h2>
-        <div className="space-y-2 mt-2">{state.versions.map(v => <div key={v.id} className="flex gap-2 items-center border rounded-lg px-3 py-2 text-sm"><span>{v.year} · {v.label} {v.isActive ? "(active)" : ""} · {entriesForVersion(state, v.id).length} periods</span>
-          <button className="ml-auto border rounded px-2 py-1" onClick={() => update(s => { s.activeVersionId = v.id; s.versions.forEach(x => x.isActive = x.id === v.id); return s; })}>Make active</button>
-          <button className="border rounded px-2 py-1" disabled={v.isActive} onClick={() => update(s => { s.versions = s.versions.filter(x => x.id !== v.id); s.entries = s.entries.filter(e => e.versionId !== v.id); if (s.activeVersionId === v.id) { s.activeVersionId = s.versions[0]?.id || 1; } return s; })}>Delete</button></div>)}</div>
+        <p className="text-sm text-slate-500">Edit or delete any version, including the active one. Deleting a version also deletes all its periods. At least one version is always kept.</p>
+        <div className="space-y-2 mt-2">{state.versions.map(v => (
+          editVersionId === v.id ? (
+            <div key={v.id} className="flex gap-2 items-center flex-wrap border rounded-lg px-3 py-2 text-sm">
+              <input type="number" className="border rounded-lg px-2 py-1 w-24" value={editYear} onChange={e => setEditYear(Number(e.target.value))} aria-label="Year" />
+              <input className="border rounded-lg px-2 py-1 flex-1 min-w-[120px]" value={editLabel} onChange={e => setEditLabel(e.target.value)} aria-label="Version label" />
+              <button className="bg-green-800 text-white rounded px-3 py-1 font-semibold" onClick={() => { if (!editLabel.trim()) return; update(s => { const x = s.versions.find(y => y.id === v.id); if (x) { x.year = editYear; x.label = editLabel.trim(); } return s; }); setEditVersionId(null); }}>Save</button>
+              <button className="border rounded px-3 py-1" onClick={() => setEditVersionId(null)}>Cancel</button>
+            </div>
+          ) : (
+            <div key={v.id} className="flex gap-2 items-center border rounded-lg px-3 py-2 text-sm"><span>{v.year} · {v.label} {v.isActive ? "(active)" : ""} · {entriesForVersion(state, v.id).length} periods</span>
+              <button className="ml-auto border rounded px-2 py-1" onClick={() => update(s => { s.activeVersionId = v.id; s.versions.forEach(x => x.isActive = x.id === v.id); return s; })}>Make active</button>
+              <button className="border rounded px-2 py-1" onClick={() => { setEditVersionId(v.id); setEditYear(v.year); setEditLabel(v.label); setConfirmVersionId(null); }}>Edit</button>
+              <button className={`border rounded px-2 py-1 ${confirmVersionId === v.id ? "bg-red-600 text-white border-red-600 font-semibold" : "text-red-600"}`} onClick={() => {
+                if (state.versions.length <= 1) { setVersionNotice("At least one version is needed — create another version before deleting this one."); return; }
+                if (confirmVersionId === v.id) {
+                  update(s => { const wasActive = s.activeVersionId === v.id; s.versions = s.versions.filter(x => x.id !== v.id); s.entries = s.entries.filter(e => e.versionId !== v.id); if (wasActive && s.versions.length) { s.activeVersionId = s.versions[0].id; s.versions.forEach(x => x.isActive = x.id === s.activeVersionId); } return s; });
+                  setConfirmVersionId(null); setEditVersionId(null); setVersionNotice("");
+                } else { setConfirmVersionId(v.id); setVersionNotice(""); setTimeout(() => setConfirmVersionId(c => c === v.id ? null : c), 4000); }
+              }}>{confirmVersionId === v.id ? "Tap again to delete" : "Delete"}</button>
+              {confirmVersionId === v.id && <span className="text-xs text-red-600 w-full">Deletes {v.year} · {v.label} and all its {entriesForVersion(state, v.id).length} periods.</span>}
+            </div>
+          )
+        ))}</div>
+        {versionNotice && <p className="text-sm text-amber-700 bg-amber-50 rounded-lg px-3 py-2 mt-2">{versionNotice}</p>}
         <div className="flex gap-2 mt-3 flex-wrap"><input type="number" className="border rounded-lg px-2 py-2 w-24" value={newYear} onChange={e => setNewYear(Number(e.target.value))} /><input className="border rounded-lg px-2 py-2" value={newLabel} onChange={e => setNewLabel(e.target.value)} />
           <button className="border rounded-lg px-4 py-2" onClick={() => update(s => { const id = Math.max(0, ...s.versions.map(v => v.id)) + 1; s.versions.push({ id, year: newYear, label: newLabel, isActive: false }); return s; })}>Create blank version</button>
           <button className="border rounded-lg px-4 py-2" onClick={() => update(s => { const id = Math.max(0, ...s.versions.map(v => v.id)) + 1; s.versions.push({ id, year: newYear, label: newLabel + " (copy)", isActive: false }); const base = Math.max(0, ...s.entries.map(e => e.id)); entriesForVersion(s).forEach((e, i) => s.entries.push({ ...e, id: base + i + 1, versionId: id })); return s; })}>Copy active version</button></div>
