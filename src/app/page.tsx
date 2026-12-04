@@ -260,9 +260,9 @@ export default function Home() {
                   <span className="ml-auto bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-sm">{cls.formTeacher ? `Form teacher: ${cls.formTeacher}` : `No form teacher for ${displayClass(cls.name)}`}
                     <button className="ml-2 underline text-green-800 no-print" onClick={() => goView("manage")}>Assign in Manage →</button></span>
                 </div>
-                <p className="text-xs text-slate-400 mb-2 no-print">Tap a period to edit it — or use Create routine for bulk changes.</p>
+                <p className="text-xs text-slate-400 mb-2 no-print">View only — to change a period, use Edit routine above.</p>
                 <div className="hidden md:block print-table"><Grid rows={classRows(cls.id)} schoolOver={clsSchoolOver} /></div>
-                <DayList cells={classRows(cls.id)} schoolOver={clsSchoolOver} onEdit={(d, p) => openEditor(cls.id, d, p)} onDelete={(d, p) => setEntry(cls.id, d, p, "", "", "")} />
+                <DayList cells={classRows(cls.id)} schoolOver={clsSchoolOver} />
                 <div className="mt-3 flex flex-wrap gap-2 text-sm"><span className="font-semibold">Periods / week</span>
                   {clsCounts.map(c => <span key={c.subject} className="rounded-full px-3 py-1" style={{ background: colorFor(c.subject).bg }}><span style={{ color: colorFor(c.subject).bar }}>●</span> {c.subject} {c.count}</span>)}
                   <span className="rounded-full px-3 py-1 bg-slate-100">No class {freeSlots}</span>
@@ -271,7 +271,7 @@ export default function Home() {
             </div>
           )}
 
-          {view === "teacher" && <TeacherView state={state} sel={selTeacher} setSel={setSelTeacher} onPrint={(title: string) => printRoutine(title, "teacher")} openEditor={openEditor} setEntry={setEntry} />}
+          {view === "teacher" && <TeacherView state={state} sel={selTeacher} setSel={setSelTeacher} onPrint={(title: string) => printRoutine(title, "teacher")} />}
           {view === "subject" && <SubjectView state={state} sel={selSubject} setSel={setSelSubject} />}
           {view === "room" && <RoomView state={state} sel={selRoom} setSel={setSelRoom} />}
           {view === "whole" && (
@@ -458,7 +458,7 @@ function DayRow({ c, day, onEdit, onDelete, allowAdd = true, schoolOver }: {
 }
 
 /* ---------- sub-views ---------- */
-function TeacherView({ state, sel, setSel, onPrint, openEditor, setEntry }: { state: State; sel: string; setSel: (s: string) => void; onPrint: (title: string) => void; openEditor: (c: number, d: number, p: number) => void; setEntry: (c: number, d: number, p: number, s: string, t: string, r: string) => void }) {
+function TeacherView({ state, sel, setSel, onPrint }: { state: State; sel: string; setSel: (s: string) => void; onPrint: (title: string) => void }) {
   const es = entriesForVersion(state).filter(e => e.teacher === sel);
   const free = 35 - new Set(es.map(e => `${e.day}|${e.period}`)).size;
   const ver = state.versions.find(v => v.id === state.activeVersionId) || state.versions[0];
@@ -470,7 +470,7 @@ function TeacherView({ state, sel, setSel, onPrint, openEditor, setEntry }: { st
         <span className="text-slate-500 text-sm no-print">{es.length} periods / week · {free} free slots</span>
         <button className="border rounded-lg px-3 py-2 no-print" onClick={() => onPrint(`Teacher routine — ${sel} — ${ver?.year} · ${ver?.label}`)}>🖨 Print routine</button></div>
       <p className="text-sm text-slate-500 mt-1">Subjects: {(state.teacherSubjects.find(t => t.teacher === sel)?.subjects || []).join(", ") || "—"}</p>
-      <DayList cells={cells} allowAdd={false} onEdit={(d, p) => { const e = es.find(x => x.day === d && x.period === p); if (e) openEditor(e.classId, d, p); }} onDelete={(d, p) => { const e = es.find(x => x.day === d && x.period === p); if (e) setEntry(e.classId, d, p, "", "", ""); }} />
+      <DayList cells={cells} allowAdd={false} />
       <div className="overflow-x-auto mt-3 hidden md:block print-table"><table className="w-full min-w-[700px] border-separate" style={{ borderSpacing: 6 }}>
         <thead><tr><th className="text-left text-xs">Day</th>{PERIODS.map(p => <th key={p.n} className="text-left text-xs">{p.label}<div className="text-slate-400 font-normal">{p.time}</div></th>)}</tr></thead>
         <tbody>{DAYS.map((d, di) => <tr key={d}><td className="font-semibold text-sm">{d}</td>{PERIODS.map(p => {
