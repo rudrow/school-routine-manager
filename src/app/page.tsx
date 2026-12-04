@@ -670,13 +670,13 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
           {cands.best.length > 0 && (
             <div className="mt-1">
               <div className="text-[11px] font-bold text-green-800">May cover — Best:</div>
-              <div className="flex flex-wrap gap-1 mt-0.5">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="bg-green-100 rounded-full px-2 py-0.5 text-[11px] font-semibold hover:bg-green-200 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.best.join(", ")}</span></div>
+              <div className="flex flex-wrap gap-1 mt-0.5">{cands.best.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="leave-cover-btn bg-green-100 rounded-full px-2 py-0.5 text-[11px] font-semibold hover:bg-green-200 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.best.join(", ")}</span></div>
             </div>
           )}
           {cands.others.length > 0 && (
             <div className="mt-1">
               <div className="text-[11px] font-semibold text-slate-600">Also free:</div>
-              <div className="flex flex-wrap gap-1 mt-0.5">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="border rounded-full px-2 py-0.5 text-[11px] hover:bg-slate-50 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.others.join(", ")}</span></div>
+              <div className="flex flex-wrap gap-1 mt-0.5">{cands.others.map(t => <button key={t} onClick={() => quickLog(t, { date: leaveDate, classId: e.classId, period: e.period })} className="leave-cover-btn border rounded-full px-2 py-0.5 text-[11px] hover:bg-slate-50 no-print">{t} · Log cover</button>)}<span className="hidden print:inline text-[11px]">{cands.others.join(", ")}</span></div>
             </div>
           )}
           {cands.best.length === 0 && cands.others.length === 0 && <p className="text-[11px] text-slate-500 mt-1">No teacher free</p>}
@@ -817,11 +817,17 @@ function ProxyView({ state, update, onPrint }: { state: State; update: (fn: (s: 
               {leaveEntries.length === 0 && <p className="text-sm text-slate-500">No periods for {selLeave} on {DAYS[leaveDayIdx]}.</p>}
               {leaveEntries.length > 0 && (
                 <div className="overflow-x-auto print-table">
-                  <table className="w-full min-w-[760px] border-separate" style={{ borderSpacing: 6 }}>
+                  <table className="leave-colgrid-table w-full min-w-[880px] border-separate" style={{ borderSpacing: 6 }}>
+                    <colgroup>
+                      <col style={{ width: 64 }} />
+                      {PERIODS.slice(0, 3).map(p => <col key={p.n} />)}
+                      <col style={{ width: 30 }} />
+                      {PERIODS.slice(3).map(p => <col key={p.n} />)}
+                    </colgroup>
                     <thead><tr>
-                      <th className="text-left text-xs text-slate-500 w-14">Day</th>
+                      <th className="text-left text-xs text-slate-500">Day</th>
                       {PERIODS.slice(0, 3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
-                      <th className="text-left text-xs text-slate-400 w-10">Tiffin<br /><span className="font-normal">10:45-11:00</span></th>
+                      <th className="text-left text-xs text-slate-400">Tiffin<br /><span className="font-normal">10:45-11:00</span></th>
                       {PERIODS.slice(3).map(p => <th key={p.n} className="text-left text-xs"><div className="font-semibold">{p.label}</div><div className="text-slate-400 font-normal">{p.time}</div></th>)}
                     </tr></thead>
                     <tbody><tr>
